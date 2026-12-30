@@ -4,7 +4,48 @@ import json
 import unittest
 from unittest.mock import patch
 
-from main import RequestRateLimiter, analyze_image, origin_is_allowed, parse_image_request
+from main import (
+    RequestRateLimiter,
+    analyze_image,
+    azure_vision_url,
+    document_ai_url,
+    extract_azure_text,
+    extract_document_ai_text,
+    origin_is_allowed,
+    parse_image_request,
+)
+
+
+class AzureVisionTests(unittest.TestCase):
+    def test_builds_vision_url(self):
+        url = azure_vision_url("https://example.cognitiveservices.azure.com")
+        self.assertIn("/computervision/imageanalysis:analyze?", url)
+        self.assertIn("api-version=2023-10-01", url)
+        self.assertIn("features=read", url)
+
+    def test_extracts_read_lines(self):
+        response = {
+            "readResult": {
+                "blocks": [
+                    {"lines": [{"text": "Milk"}, {"text": "R25.99"}]}
+                ]
+            }
+        }
+        self.assertEqual(extract_azure_text(response), "Milk\nR25.99")
+
+
+class DocumentAiTests(unittest.TestCase):
+    def test_builds_processor_url(self):
+        url = document_ai_url("project", "us", "processor")
+        self.assertEqual(
+            url,
+            "https://us-documentai.googleapis.com/v1/projects/project/"
+            "locations/us/processors/processor:process",
+        )
+
+    def test_extracts_document_text(self):
+        response = {"document": {"text": "Milk\nR25.99"}}
+        self.assertEqual(extract_document_ai_text(response), "Milk\nR25.99")
 
 
 class ParseImageRequestTests(unittest.TestCase):

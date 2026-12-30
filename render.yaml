@@ -9,5 +9,19 @@ services:
     envVars:
       - key: GEMINI_API_KEY
         sync: false
+      - key: AZURE_VISION_ENDPOINT
+        sync: false
+      - key: AZURE_VISION_KEY
+        sync: false
+      - key: GOOGLE_APPLICATION_CREDENTIALS
+        sync: false
+      - key: DOCUMENT_AI_ENABLED
+        value: "true"
+      - key: GOOGLE_CLOUD_PROJECT
+        value: gen-lang-client-0579532107
+      - key: DOCUMENT_AI_LOCATION
+        value: us
+      - key: DOCUMENT_AI_PROCESSOR_ID
+        value: 7e0ba1337b344fc5
       - key: ALLOWED_ORIGINS
         value: https://velemsenidlamini.github.io

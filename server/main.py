@@ -3,6 +3,7 @@ import binascii
 from collections import deque
 import json
 import os
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +19,10 @@ GEMINI_URL = (
     "https://generativelanguage.googleapis.com/v1beta/models/"
     "gemini-flash-latest:generateContent"
 )
+AZURE_VISION_API_VERSION = "2023-10-01"
+DEFAULT_DOCUMENT_AI_PROJECT = "gen-lang-client-0579532107"
+DEFAULT_DOCUMENT_AI_LOCATION = "us"
+DEFAULT_DOCUMENT_AI_PROCESSOR = "7e0ba1337b344fc5"
 
 
 class RequestRateLimiter:
@@ -154,6 +159,236 @@ def analyze_image(image_bytes, mime_type, api_key):
     return result
 
 
+def azure_vision_url(endpoint):
+    endpoint = endpoint.rstrip("/")
+    if "/computervision/imageanalysis:analyze" in endpoint:
+        return endpoint
+    for suffix in ("/openai/v1", "/api/projects"):
+        if suffix in endpoint:
+            endpoint = endpoint.split(suffix, 1)[0]
+    if "/computervision" not in endpoint:
+        endpoint = endpoint + "/computervision"
+    separator = "&" if "?" in endpoint else "?"
+    return (
+        endpoint
+        + "/imageanalysis:analyze"
+        + separator
+        + "api-version="
+        + AZURE_VISION_API_VERSION
+        + "&features=read"
+    )
+
+
+def http_error_detail(error):
+    try:
+        body = error.read().decode("utf-8", errors="replace").strip()
+    except Exception:
+        body = ""
+    return "HTTP {}{}".format(error.code, ": " + body[:500] if body else "")
+
+
+def extract_azure_text(response):
+    read_result = response.get("readResult")
+    if read_result is None and isinstance(response.get("analyzeResult"), dict):
+        read_result = response["analyzeResult"].get("readResult")
+    if not isinstance(read_result, dict):
+        read_result = {}
+    lines = []
+    for block in read_result.get("blocks", []) or []:
+        if not isinstance(block, dict):
+            continue
+        for line in block.get("lines", []) or []:
+            if isinstance(line, dict) and isinstance(line.get("text"), str):
+                lines.append(line["text"])
+    return "\n".join(lines)
+
+
+def azure_products_from_text(recognized_text):
+    lines = [line.strip() for line in recognized_text.splitlines() if line.strip()]
+    products = []
+    price_pattern = re.compile(
+        r"(?:R\s*)?(\d{1,3}(?:[,\s]\d{3})*(?:[.,]\d{2}))",
+        re.IGNORECASE,
+    )
+    previous_name = ""
+    for line in lines:
+        match = price_pattern.search(line)
+        if not match:
+            previous_name = line
+            continue
+        amount = match.group(1).replace(" ", "").replace(",", ".")
+        if "." in amount:
+            amount = amount.rsplit(".", 1)[0].replace(".", "") + "." + amount.rsplit(".", 1)[1]
+        try:
+            price = float(amount)
+        except ValueError:
+            continue
+        name = re.sub(price_pattern, "", line).replace("R", "").strip(" -|:")
+        if not name:
+            name = previous_name
+        if name:
+            products.append({"name": name, "price": price, "confidence": 0.85})
+        previous_name = ""
+    return products
+
+
+def document_ai_url(project, location, processor):
+    return (
+        "https://{}-documentai.googleapis.com/v1/projects/{}/locations/{}/"
+        "processors/{}:process"
+    ).format(location, project, location, processor)
+
+
+def extract_document_ai_text(response):
+    document = response.get("document")
+    if not isinstance(document, dict):
+        return ""
+    text = document.get("text")
+    return text if isinstance(text, str) else ""
+
+
+def analyze_document_ai(image_bytes, mime_type, project, location, processor):
+    try:
+        import google.auth
+        from google.auth.transport.requests import Request as GoogleAuthRequest
+    except ImportError as error:
+        raise RuntimeError("google-auth is not installed") from error
+
+    try:
+        credentials, _ = google.auth.default(
+            scopes=["https://www.googleapis.com/auth/cloud-platform"]
+        )
+        credentials.refresh(GoogleAuthRequest())
+    except (google.auth.exceptions.GoogleAuthError, OSError, ValueError) as error:
+        raise RuntimeError("Document AI credentials could not be loaded") from error
+
+    body = json.dumps(
+        {
+            "rawDocument": {
+                "content": base64.b64encode(image_bytes).decode("ascii"),
+                "mimeType": mime_type,
+            },
+            "skipHumanReview": True,
+        }
+    ).encode("utf-8")
+    request = Request(
+        document_ai_url(project, location, processor),
+        data=body,
+        headers={
+            "Authorization": "Bearer " + credentials.token,
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=45) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except HTTPError as error:
+        raise RuntimeError(
+            "Document AI request failed: " + http_error_detail(error)
+        ) from error
+    except (URLError, TimeoutError) as error:
+        raise RuntimeError("Document AI request failed") from error
+
+    recognized_text = extract_document_ai_text(result)
+    return {
+        "products": azure_products_from_text(recognized_text),
+        "recognized_text": recognized_text,
+        "receipt_text": recognized_text,
+    }
+
+
+def analyze_azure_vision(image_bytes, mime_type, endpoint, api_key):
+    request = Request(
+        azure_vision_url(endpoint),
+        data=image_bytes,
+        headers={
+            "Content-Type": mime_type,
+            "Ocp-Apim-Subscription-Key": api_key,
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=45) as response:
+            status = response.status
+            result = json.loads(response.read().decode("utf-8")) if status != 202 else None
+            operation_url = response.headers.get("Operation-Location")
+    except HTTPError as error:
+        raise RuntimeError(
+            "Azure Vision request failed: " + http_error_detail(error)
+        ) from error
+    except (URLError, TimeoutError) as error:
+        raise RuntimeError("Azure Vision request failed") from error
+
+    if status == 202:
+        if not operation_url:
+            raise RuntimeError("Azure Vision returned no operation URL")
+        poll_request = Request(
+            operation_url,
+            headers={"Ocp-Apim-Subscription-Key": api_key},
+            method="GET",
+        )
+        for _ in range(60):
+            try:
+                with urlopen(poll_request, timeout=45) as response:
+                    result = json.loads(response.read().decode("utf-8"))
+            except HTTPError as error:
+                raise RuntimeError(
+                    "Azure Vision polling failed: " + http_error_detail(error)
+                ) from error
+            except (URLError, TimeoutError) as error:
+                raise RuntimeError("Azure Vision polling failed") from error
+            if result.get("status") not in ("running", "notStarted"):
+                break
+            time.sleep(0.25)
+    if not isinstance(result, dict):
+        raise RuntimeError("Azure Vision returned an invalid response")
+    if result.get("status") not in (None, "succeeded"):
+        raise RuntimeError("Azure Vision analysis did not succeed")
+
+    recognized_text = extract_azure_text(result)
+    return {
+        "products": azure_products_from_text(recognized_text),
+        "recognized_text": recognized_text,
+        "receipt_text": recognized_text,
+    }
+
+
+def analyze_configured_image(image_bytes, mime_type):
+    document_ai_enabled = (
+        os.environ.get("DOCUMENT_AI_ENABLED", "").lower() == "true"
+        or bool(os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"))
+    )
+    document_ai_error = None
+    if document_ai_enabled:
+        try:
+            return analyze_document_ai(
+                image_bytes,
+                mime_type,
+                os.environ.get("GOOGLE_CLOUD_PROJECT", DEFAULT_DOCUMENT_AI_PROJECT),
+                os.environ.get("DOCUMENT_AI_LOCATION", DEFAULT_DOCUMENT_AI_LOCATION),
+                os.environ.get(
+                    "DOCUMENT_AI_PROCESSOR_ID", DEFAULT_DOCUMENT_AI_PROCESSOR
+                ),
+            )
+        except RuntimeError as error:
+            document_ai_error = error
+
+    azure_endpoint = os.environ.get("AZURE_VISION_ENDPOINT")
+    azure_key = os.environ.get("AZURE_VISION_KEY")
+    if azure_endpoint and azure_key:
+        return analyze_azure_vision(
+            image_bytes, mime_type, azure_endpoint, azure_key
+        )
+
+    gemini_key = os.environ.get("GEMINI_API_KEY")
+    if gemini_key:
+        return analyze_image(image_bytes, mime_type, gemini_key)
+    if document_ai_error:
+        raise document_ai_error
+    raise RuntimeError("No image analysis provider is configured")
+
+
 class GeminiProxyHandler(BaseHTTPRequestHandler):
     def _send_json(self, status, payload):
         response = json.dumps(payload).encode("utf-8")
@@ -208,15 +443,26 @@ class GeminiProxyHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": str(error)})
             return
 
-        api_key = os.environ.get("GEMINI_API_KEY")
-        if not api_key:
-            self._send_json(503, {"error": "Gemini server key is not configured"})
+        document_ai_enabled = (
+            os.environ.get("DOCUMENT_AI_ENABLED", "").lower() == "true"
+            or bool(os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"))
+        )
+        azure_endpoint = os.environ.get("AZURE_VISION_ENDPOINT")
+        azure_key = os.environ.get("AZURE_VISION_KEY")
+        gemini_key = os.environ.get("GEMINI_API_KEY")
+        if not (
+            document_ai_enabled
+            or (azure_endpoint and azure_key)
+            or gemini_key
+        ):
+            self._send_json(503, {"error": "No image analysis server key is configured"})
             return
 
         try:
-            result = analyze_image(image_bytes, mime_type, api_key)
-        except (RuntimeError, KeyError, IndexError, json.JSONDecodeError):
-            self._send_json(502, {"error": "Gemini could not analyze this image"})
+            result = analyze_configured_image(image_bytes, mime_type)
+        except (RuntimeError, KeyError, IndexError, json.JSONDecodeError) as error:
+            print("Image analysis provider error: {}".format(error), flush=True)
+            self._send_json(502, {"error": "Image analysis provider could not analyze this image"})
             return
         self._send_json(200, result)
 
@@ -229,7 +475,7 @@ def main():
     port = int(os.environ.get("PORT", "10000"))
     host = os.environ.get("HOST", "0.0.0.0")
     server = ThreadingHTTPServer((host, port), GeminiProxyHandler)
-    print("Gemini image proxy listening on http://{}:{}/analyze".format(host, port))
+    print("Image analysis proxy listening on http://{}:{}/analyze".format(host, port))
     server.serve_forever()
 
 

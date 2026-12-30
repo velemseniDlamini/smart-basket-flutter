@@ -20,9 +20,11 @@ GEMINI_URL = (
     "gemini-flash-latest:generateContent"
 )
 AZURE_VISION_API_VERSION = "2023-10-01"
-DEFAULT_DOCUMENT_AI_PROJECT = "gen-lang-client-0579532107"
-DEFAULT_DOCUMENT_AI_LOCATION = "us"
-DEFAULT_DOCUMENT_AI_PROCESSOR = "7e0ba1337b344fc5"
+DEFAULT_AZURE_CONTENT_UNDERSTANDING_ENDPOINT = (
+    "https://rg-uemgta3-3000-resource-6159.services.ai.azure.com/"
+)
+AZURE_CONTENT_UNDERSTANDING_API_VERSION = "2026-06-01-preview"
+AZURE_CONTENT_UNDERSTANDING_ANALYZER = "prebuilt-read"
 
 
 class RequestRateLimiter:
@@ -232,65 +234,61 @@ def azure_products_from_text(recognized_text):
     return products
 
 
-def document_ai_url(project, location, processor):
-    return (
-        "https://{}-documentai.googleapis.com/v1/projects/{}/locations/{}/"
-        "processors/{}:process"
-    ).format(location, project, location, processor)
-
-
-def extract_document_ai_text(response):
-    document = response.get("document")
-    if not isinstance(document, dict):
+def extract_azure_content_understanding_text(result):
+    if hasattr(result, "as_dict"):
+        result = result.as_dict()
+    if not isinstance(result, dict):
         return ""
-    text = document.get("text")
-    return text if isinstance(text, str) else ""
+    lines = []
+    for content in result.get("contents", []) or []:
+        if not isinstance(content, dict):
+            continue
+        markdown = content.get("markdown")
+        if isinstance(markdown, str) and markdown.strip():
+            lines.append(markdown.strip())
+    return "\n\n".join(lines)
 
 
-def analyze_document_ai(image_bytes, mime_type, project, location, processor):
+def analyze_azure_content_understanding(
+    image_bytes,
+    mime_type,
+    endpoint,
+    api_key,
+    analyzer_id=AZURE_CONTENT_UNDERSTANDING_ANALYZER,
+):
     try:
-        import google.auth
-        from google.auth.transport.requests import Request as GoogleAuthRequest
+        from azure.ai.contentunderstanding import ContentUnderstandingClient
+        from azure.ai.contentunderstanding.models import AnalysisInput
+        from azure.core.credentials import AzureKeyCredential
+        from azure.core.exceptions import AzureError
+        from azure.identity import DefaultAzureCredential
     except ImportError as error:
-        raise RuntimeError("google-auth is not installed") from error
+        raise RuntimeError("Azure Content Understanding SDK is not installed") from error
 
     try:
-        credentials, _ = google.auth.default(
-            scopes=["https://www.googleapis.com/auth/cloud-platform"]
+        credential = (
+            AzureKeyCredential(api_key)
+            if isinstance(api_key, str) and api_key.strip()
+            else DefaultAzureCredential()
         )
-        credentials.refresh(GoogleAuthRequest())
-    except (google.auth.exceptions.GoogleAuthError, OSError, ValueError) as error:
-        raise RuntimeError("Document AI credentials could not be loaded") from error
-
-    body = json.dumps(
-        {
-            "rawDocument": {
-                "content": base64.b64encode(image_bytes).decode("ascii"),
-                "mimeType": mime_type,
-            },
-            "skipHumanReview": True,
-        }
-    ).encode("utf-8")
-    request = Request(
-        document_ai_url(project, location, processor),
-        data=body,
-        headers={
-            "Authorization": "Bearer " + credentials.token,
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
-    try:
-        with urlopen(request, timeout=45) as response:
-            result = json.loads(response.read().decode("utf-8"))
-    except HTTPError as error:
+        client = ContentUnderstandingClient(
+            endpoint=endpoint,
+            credential=credential,
+            api_version=AZURE_CONTENT_UNDERSTANDING_API_VERSION,
+        )
+        poller = client.begin_analyze(
+            analyzer_id=analyzer_id,
+            inputs=[AnalysisInput(data=image_bytes, mime_type=mime_type)],
+        )
+        result = poller.result()
+    except (AzureError, OSError, TypeError, ValueError) as error:
         raise RuntimeError(
-            "Document AI request failed: " + http_error_detail(error)
+            "Azure Content Understanding request failed: {}".format(error)
         ) from error
-    except (URLError, TimeoutError) as error:
-        raise RuntimeError("Document AI request failed") from error
 
-    recognized_text = extract_document_ai_text(result)
+    recognized_text = extract_azure_content_understanding_text(result)
+    if not recognized_text:
+        raise RuntimeError("Azure Content Understanding returned no OCR text")
     return {
         "products": azure_products_from_text(recognized_text),
         "recognized_text": recognized_text,
@@ -355,24 +353,29 @@ def analyze_azure_vision(image_bytes, mime_type, endpoint, api_key):
 
 
 def analyze_configured_image(image_bytes, mime_type):
-    document_ai_enabled = (
-        os.environ.get("DOCUMENT_AI_ENABLED", "").lower() == "true"
-        or bool(os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"))
+    content_understanding_enabled = (
+        os.environ.get("AZURE_CONTENT_UNDERSTANDING_ENABLED", "").lower()
+        == "true"
+        or bool(os.environ.get("AZURE_CONTENT_UNDERSTANDING_KEY"))
     )
-    document_ai_error = None
-    if document_ai_enabled:
+    content_understanding_error = None
+    if content_understanding_enabled:
         try:
-            return analyze_document_ai(
+            return analyze_azure_content_understanding(
                 image_bytes,
                 mime_type,
-                os.environ.get("GOOGLE_CLOUD_PROJECT", DEFAULT_DOCUMENT_AI_PROJECT),
-                os.environ.get("DOCUMENT_AI_LOCATION", DEFAULT_DOCUMENT_AI_LOCATION),
                 os.environ.get(
-                    "DOCUMENT_AI_PROCESSOR_ID", DEFAULT_DOCUMENT_AI_PROCESSOR
+                    "AZURE_CONTENT_UNDERSTANDING_ENDPOINT",
+                    DEFAULT_AZURE_CONTENT_UNDERSTANDING_ENDPOINT,
+                ),
+                os.environ.get("AZURE_CONTENT_UNDERSTANDING_KEY", ""),
+                os.environ.get(
+                    "AZURE_CONTENT_UNDERSTANDING_ANALYZER",
+                    AZURE_CONTENT_UNDERSTANDING_ANALYZER,
                 ),
             )
         except RuntimeError as error:
-            document_ai_error = error
+            content_understanding_error = error
 
     azure_endpoint = os.environ.get("AZURE_VISION_ENDPOINT")
     azure_key = os.environ.get("AZURE_VISION_KEY")
@@ -384,8 +387,8 @@ def analyze_configured_image(image_bytes, mime_type):
     gemini_key = os.environ.get("GEMINI_API_KEY")
     if gemini_key:
         return analyze_image(image_bytes, mime_type, gemini_key)
-    if document_ai_error:
-        raise document_ai_error
+    if content_understanding_error:
+        raise content_understanding_error
     raise RuntimeError("No image analysis provider is configured")
 
 
@@ -443,15 +446,16 @@ class GeminiProxyHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": str(error)})
             return
 
-        document_ai_enabled = (
-            os.environ.get("DOCUMENT_AI_ENABLED", "").lower() == "true"
-            or bool(os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"))
+        content_understanding_enabled = (
+            os.environ.get("AZURE_CONTENT_UNDERSTANDING_ENABLED", "").lower()
+            == "true"
+            or bool(os.environ.get("AZURE_CONTENT_UNDERSTANDING_KEY"))
         )
         azure_endpoint = os.environ.get("AZURE_VISION_ENDPOINT")
         azure_key = os.environ.get("AZURE_VISION_KEY")
         gemini_key = os.environ.get("GEMINI_API_KEY")
         if not (
-            document_ai_enabled
+            content_understanding_enabled
             or (azure_endpoint and azure_key)
             or gemini_key
         ):

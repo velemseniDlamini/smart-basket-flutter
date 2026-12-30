@@ -13,15 +13,13 @@ services:
         sync: false
       - key: AZURE_VISION_KEY
         sync: false
-      - key: GOOGLE_APPLICATION_CREDENTIALS
+      - key: AZURE_CONTENT_UNDERSTANDING_ENDPOINT
+        value: https://rg-uemgta3-3000-resource-6159.services.ai.azure.com/
+      - key: AZURE_CONTENT_UNDERSTANDING_KEY
         sync: false
-      - key: DOCUMENT_AI_ENABLED
+      - key: AZURE_CONTENT_UNDERSTANDING_ENABLED
         value: "true"
-      - key: GOOGLE_CLOUD_PROJECT
-        value: gen-lang-client-0579532107
-      - key: DOCUMENT_AI_LOCATION
-        value: us
-      - key: DOCUMENT_AI_PROCESSOR_ID
-        value: 7e0ba1337b344fc5
+      - key: AZURE_CONTENT_UNDERSTANDING_ANALYZER
+        value: prebuilt-read
       - key: ALLOWED_ORIGINS
         value: https://velemsenidlamini.github.io

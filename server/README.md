@@ -3,21 +3,22 @@
 Run this local-only proxy with provider credentials supplied through the
 environment. Do not put keys in Flutter, GitHub, source control, or chat.
 
-To use the Document AI processor from the supplied Google Cloud URL, configure
-Application Default Credentials and enable Document AI:
+To use Azure Content Understanding OCR, configure the Foundry resource endpoint
+and API key:
 
 ```sh
-GOOGLE_APPLICATION_CREDENTIALS="/absolute/path/to/service-account.json" \
-DOCUMENT_AI_ENABLED="true" \
+AZURE_CONTENT_UNDERSTANDING_ENDPOINT="https://rg-uemgta3-3000-resource-6159.services.ai.azure.com/" \
+AZURE_CONTENT_UNDERSTANDING_KEY="YOUR-AZURE-CONTENT-UNDERSTANDING-KEY" \
+AZURE_CONTENT_UNDERSTANDING_ENABLED="true" \
 /usr/bin/python3 server/main.py
 ```
 
-The processor defaults to project `gen-lang-client-0579532107`, location `us`,
-and processor ID `7e0ba1337b344fc5`. Override them with
-`GOOGLE_CLOUD_PROJECT`, `DOCUMENT_AI_LOCATION`, and
-`DOCUMENT_AI_PROCESSOR_ID` when needed. A service account needs the Document AI
-API User role (`roles/documentai.apiUser`). For local development, ADC can also
-use `gcloud auth application-default login`; then set `DOCUMENT_AI_ENABLED=true`.
+The analyzer defaults to `prebuilt-read` and the API version defaults to
+`2026-06-01-preview`. Override the analyzer with
+`AZURE_CONTENT_UNDERSTANDING_ANALYZER`. The endpoint and key are from the
+Microsoft Foundry resource's **Keys and Endpoint** page. The API key can be
+omitted when using Azure DefaultAzureCredential, such as a local Azure CLI login
+or managed identity.
 
 To use Gemini:
 
@@ -34,8 +35,8 @@ AZURE_VISION_KEY="YOUR-AZURE-VISION-KEY" \
 /usr/bin/python3 server/main.py
 ```
 
-When Document AI is enabled, it is used first. Azure Vision is used next,
-then Gemini. The Azure
+When Azure Content Understanding is enabled, it is used first. Azure AI Vision
+is used next, then Gemini. The Azure
 Foundry project URL and Azure OpenAI `/openai/v1` URL are project/model
 endpoints, not necessarily OCR endpoints; use the Azure AI Vision/Cognitive
 Services resource endpoint for `AZURE_VISION_ENDPOINT`. Azure credentials
@@ -52,9 +53,9 @@ device, use an HTTPS-hosted proxy URL. Do not expose the development server on a
 public network. The Render blueprint at the repository root builds
 `server/Dockerfile`, checks `/health`, restricts browser CORS to the GitHub Pages
 origin, and rate-limits image analysis. Add `GEMINI_API_KEY` or both Azure variables as secrets in the Render dashboard.
-For Document AI, add a Google service-account JSON secret file, set
-`GOOGLE_APPLICATION_CREDENTIALS` to that mounted file path, and set
-`DOCUMENT_AI_ENABLED=true`. Set the GitHub Actions repository variable
+For Azure Content Understanding, add `AZURE_CONTENT_UNDERSTANDING_KEY` as a
+secret in the Render dashboard and set `AZURE_CONTENT_UNDERSTANDING_ENABLED=true`.
+The endpoint defaults to the supplied Foundry resource. Set the GitHub Actions repository variable
 `GEMINI_PROXY_URL` to `https://YOUR-SERVICE.onrender.com/analyze`; never put the
 provider key in GitHub, Flutter, or source control. Render's free service may sleep
 while idle, so the first analysis request after inactivity can take longer.

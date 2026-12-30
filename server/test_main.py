@@ -8,9 +8,8 @@ from main import (
     RequestRateLimiter,
     analyze_image,
     azure_vision_url,
-    document_ai_url,
     extract_azure_text,
-    extract_document_ai_text,
+    extract_azure_content_understanding_text,
     origin_is_allowed,
     parse_image_request,
 )
@@ -34,18 +33,18 @@ class AzureVisionTests(unittest.TestCase):
         self.assertEqual(extract_azure_text(response), "Milk\nR25.99")
 
 
-class DocumentAiTests(unittest.TestCase):
-    def test_builds_processor_url(self):
-        url = document_ai_url("project", "us", "processor")
+class AzureContentUnderstandingTests(unittest.TestCase):
+    def test_extracts_markdown(self):
+        response = {
+            "contents": [
+                {"markdown": "Milk\nR25.99"},
+                {"markdown": "Bread\nR12.99"},
+            ]
+        }
         self.assertEqual(
-            url,
-            "https://us-documentai.googleapis.com/v1/projects/project/"
-            "locations/us/processors/processor:process",
+            extract_azure_content_understanding_text(response),
+            "Milk\nR25.99\n\nBread\nR12.99",
         )
-
-    def test_extracts_document_text(self):
-        response = {"document": {"text": "Milk\nR25.99"}}
-        self.assertEqual(extract_document_ai_text(response), "Milk\nR25.99")
 
 
 class ParseImageRequestTests(unittest.TestCase):

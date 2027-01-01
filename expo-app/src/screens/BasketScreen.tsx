@@ -73,7 +73,7 @@ function Shopping() {
       app.setPage({ type: 'receipt', receipt: await app.checkout() });
     } catch (error) {
       Alert.alert(
-        'Could not save receipt',
+        'Could not generate receipt',
         `${error instanceof Error ? error.message : 'Please try again.'}\n\nYour basket is unchanged.`,
       );
     } finally {
@@ -84,10 +84,10 @@ function Shopping() {
   const confirmSave = () =>
     Alert.alert(
       'Generate receipt',
-      `Save a receipt for ${itemsLabel(app.itemCount)} totalling ${formatZar(app.total)}?`,
+      `Generate a receipt for ${itemsLabel(app.itemCount)} totalling ${formatZar(app.total)}? This empties your basket.`,
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Save receipt', onPress: save },
+        { text: 'Generate', onPress: save },
       ],
     );
 

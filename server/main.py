@@ -115,11 +115,14 @@ def analyze_image(image_bytes, mime_type, api_key):
         "Transcribe the ticket as OCR. "
         "Return only JSON with this shape: "
         '{"products":[{"name":"string","price":number|null,'
-        '"confidence":number}],"recognized_text":"string",'
+        '"normal_price":number|null,"card_price":number|null,"confidence":number}],"recognized_text":"string",'
         '"receipt_text":"string"}. '
         "List each distinct product whose name and price can be read. Use a numeric "
         "price in South African rand, without a currency symbol. Set price to null "
-        "when it is not clearly printed, and never infer or guess a value. Keep "
+        "when it is not clearly printed, and never infer or guess a value. When a "
+        "product's own ticket gives a lower price for loyalty-card holders, set "
+        "card_price to that price and normal_price to the price without the card; "
+        "otherwise set both to null. Keep "
         "recognized_text as a faithful transcription of all legible text on the "
         "target ticket, preserving wording, line breaks, currency markers, decimals, "
         "unit-price text, loyalty/promotion wording, and dates. Keep unrelated "

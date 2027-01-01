@@ -13,6 +13,7 @@ import {
   basketTotal,
   lineTotal,
   setQuantity,
+  unitPrice,
   type BasketItem,
 } from './lib/basket.ts';
 import { storeById, type SavingsCard, type Store, type StoreId } from './lib/data.ts';
@@ -26,11 +27,14 @@ export type Page =
   | { type: 'cards' }
   | { type: 'scanner' }
   | { type: 'web'; url: string; title: string }
-  | { type: 'receipt'; receipt: Receipt };
+  | { type: 'insights' }
+  | { type: 'receipt'; receipt: Receipt; fromHistory?: boolean };
 
 /** What is kept on this phone for each account. */
 type Saved = { storeId: StoreId | null; basket: BasketItem[]; cards: SavingsCard[] };
 const EMPTY: Saved = { storeId: null, basket: [], cards: [] };
+/** The history covers this many of the latest receipts. */
+const MAX_RECEIPTS = 500;
 const LOCATION_ASKED = 'location_prompt_done';
 const savedKey = (userId: string) => `saved_${userId}`;
 
@@ -109,11 +113,32 @@ function useAppValue() {
   }, []);
 
   const store: Store | null = saved.storeId ? storeById(saved.storeId) ?? null : null;
+  const hasCard = !!store && saved.cards.some((card) => card.program === store.cardProgram);
   const metadataName = user?.user_metadata?.full_name;
   const name =
     (typeof metadataName === 'string' && metadataName.trim()) ||
     user?.email?.split('@')[0] ||
     'Shopper';
+
+  /** Closes the open page. A receipt opened from the history returns there. */
+  const closePage = useCallback(
+    () =>
+      setPage((open) =>
+        open?.type === 'receipt' && open.fromHistory ? { type: 'insights' } : null,
+      ),
+    [],
+  );
+
+  /** This shopper's latest receipts, newest first. */
+  const loadReceipts = useCallback(async (): Promise<Receipt[]> => {
+    const { data, error } = await supabase
+      .from('shopping_receipts')
+      .select('id, created_at, store_name, items, total')
+      .order('created_at', { ascending: false })
+      .limit(MAX_RECEIPTS);
+    if (error) throw new Error(error.message);
+    return data as Receipt[];
+  }, []);
 
   return {
     user,
@@ -130,16 +155,23 @@ function useAppValue() {
     setCategory,
     page,
     setPage,
+    closePage,
+    loadReceipts,
     store,
     basket: saved.basket,
-    total: basketTotal(saved.basket),
+    /** The shopper has saved the card that this store accepts. */
+    hasCard,
+    /** What this shopper pays: card prices count only if they have the card. */
+    total: basketTotal(saved.basket, hasCard),
+    totalWithCard: basketTotal(saved.basket, true),
+    totalWithoutCard: basketTotal(saved.basket, false),
     itemCount: saved.basket.reduce((sum, item) => sum + item.quantity, 0),
     cards: saved.cards,
     selectStore: (next: Store) =>
       setSaved((s) => ({ ...s, storeId: next.id, basket: s.storeId === next.id ? s.basket : [] })),
     leaveStore: () => setSaved((s) => ({ ...s, storeId: null, basket: [] })),
-    addProduct: (productName: string, price: number) =>
-      setSaved((s) => ({ ...s, basket: addToBasket(s.basket, productName, price) })),
+    addProduct: (productName: string, price: number, cardPrice: number | null) =>
+      setSaved((s) => ({ ...s, basket: addToBasket(s.basket, productName, price, cardPrice) })),
     changeQuantity: (index: number, quantity: number) =>
       setSaved((s) => ({ ...s, basket: setQuantity(s.basket, index, quantity) })),
     clearBasket: () => setSaved((s) => ({ ...s, basket: [] })),
@@ -156,10 +188,12 @@ function useAppValue() {
         items: saved.basket.map((item) => ({
           name: item.name,
           quantity: item.quantity,
-          unit_price: item.price,
-          line_total: lineTotal(item),
+          unit_price: unitPrice(item, hasCard),
+          line_total: lineTotal(item, hasCard),
+          // Kept so the slip and the history can show what the card saved.
+          ...(item.cardPrice != null && { normal_price: item.price, card_price: item.cardPrice }),
         })),
-        total: basketTotal(saved.basket),
+        total: basketTotal(saved.basket, hasCard),
       };
       const { data, error } = await supabase
         .from('shopping_receipts')

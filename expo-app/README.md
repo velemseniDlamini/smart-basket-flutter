@@ -23,6 +23,10 @@ iPhone Camera app. If the phone can't connect, run `npx expo start --tunnel`.
 - Scanned products are shown for checking, and can be corrected, before they
   are added to the basket.
 - The basket is kept on the phone if the app closes.
+- Labels with a savings-card price, such as "SAVE R5", give both prices. The
+  total uses the card price only when that store's card is saved in the app.
+- "Your spending" shows trends, usual buys, price changes and past slips from
+  the saved receipts.
 - There is no Face ID button, because Expo Go doesn't support Face ID.
 - There is no on-device text recognition. Labels are read by the server.
 

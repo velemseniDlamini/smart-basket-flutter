@@ -9,6 +9,8 @@ export type Store = {
   /** Official search page; null when the store has no searchable catalogue. */
   searchUrl: string | null;
   specialsUrl: string;
+  /** The savings card this store accepts. */
+  cardProgram: ProgramId;
 };
 
 export const stores: Store[] = [
@@ -20,6 +22,7 @@ export const stores: Store[] = [
     websiteLabel: 'shoprite.co.za',
     searchUrl: 'https://www.shoprite.co.za/search?Search=',
     specialsUrl: 'https://www.shoprite.co.za/specials',
+    cardProgram: 'shopriteXtraSavings',
   },
   {
     id: 'spar',
@@ -29,6 +32,7 @@ export const stores: Store[] = [
     websiteLabel: 'spar.co.za',
     searchUrl: null,
     specialsUrl: 'https://www.spar.co.za/region-and-national-specials',
+    cardProgram: 'sparRewards',
   },
 ];
 

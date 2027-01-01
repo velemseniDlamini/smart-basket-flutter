@@ -217,6 +217,7 @@ class AnalyzeImageTests(unittest.TestCase):
         self.assertIn("Shoprite shelf-label recognition", prompt)
         self.assertIn("unrelated promotional sign", prompt)
         self.assertIn("SPAR labels", prompt)
+        self.assertIn('"card_price":number|null', prompt)
         config = json.loads(request.data)["generationConfig"]
         self.assertEqual(config["thinkingConfig"], {"thinkingLevel": "low"})
 

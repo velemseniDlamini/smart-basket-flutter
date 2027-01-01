@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { code128Bars } from './barcode.ts';
 import { addToBasket, basketTotal, parsePrice, setQuantity } from './basket.ts';
+import { labelPrice } from './cardDeal.ts';
 import { catalog, categories, formatCardNumber, productUrl, storeById } from './data.ts';
+import { analyse } from './insights.ts';
 import { toLiveProduct } from './liveProducts.ts';
-import { receiptHtml, SLIP_NOTICE, slipFileName } from './receipt.ts';
+import { cardSavings, receiptHtml, SLIP_NOTICE, slipFileName, type Receipt } from './receipt.ts';
 import { parseScanResponse } from './scan.ts';
 
 test('the same product and price raises the quantity, a new price is a new line', () => {
@@ -12,13 +14,13 @@ test('the same product and price raises the quantity, a new price is a new line'
   items = addToBasket(items, 'white BREAD', 18.99);
   items = addToBasket(items, 'White bread', 15.99);
   assert.deepEqual(items.map((i) => i.quantity), [2, 1]);
-  assert.equal(basketTotal(items), 53.97);
+  assert.equal(basketTotal(items, false), 53.97);
   assert.equal(setQuantity(items, 0, 0).length, 1);
 });
 
 test('totals do not pick up floating point errors', () => {
   const items = Array.from({ length: 10 }, (_, i) => ({ name: `${i}`, price: 0.1, quantity: 3 }));
-  assert.equal(basketTotal(items), 3);
+  assert.equal(basketTotal(items, false), 3);
 });
 
 test('typed prices', () => {
@@ -95,4 +97,99 @@ test('store links, categories and card numbers', () => {
 test('code 128 barcode is well formed', () => {
   // Start C + 3 digit pairs + checksum at 11 modules each, plus a 13 module stop.
   assert.equal(code128Bars('123456').width, 5 * 11 + 13);
+});
+
+test('card labels give the price with and without the card', () => {
+  const both = (shown: number, text: string) => {
+    const { price, cardPrice } = labelPrice(shown, text);
+    return [price, cardPrice];
+  };
+  const koo = 'SAVE R7\nSWIPE & SAVE\nNOW 22.99\nWITH CARD\nNORMAL PRICE: 29.99\nKOO 410G';
+  // The large price already has the saving off, so it isn't taken off twice.
+  assert.deepEqual(both(22.99, koo), [29.99, 22.99]);
+  assert.deepEqual(both(29.99, koo), [29.99, 22.99]);
+  assert.deepEqual(both(34.99, 'SAVE R5\nNOW 34^99\nWITH CARD\nNORMAL PRICE: 39^99'), [39.99, 34.99]);
+  assert.deepEqual(both(34.99, 'SAVE R5\nNORMAL PRICE: 39 99'), [39.99, 34.99]);
+  assert.deepEqual(both(34.99, 'SAVE R5\n34.99 WITH XTRA SAVINGS CARD'), [39.99, 34.99]);
+  // A plain shelf price with a saving beside it.
+  assert.deepEqual(both(39.99, 'MILK 2L\n39.99\nSAVE R5'), [39.99, 34.99]);
+  assert.deepEqual(both(39.99, 'SAVE R5 39.99'), [39.99, 34.99]);
+});
+
+test('labels without a card saving keep one price', () => {
+  for (const text of [
+    'TROPIKA 450G 21.99 4.89 PER 100G',
+    'WAS 29.99 NOW 21.99',
+    'SAVE 20%',
+    'BUY 2 SAVE R10',
+    'ANY 3 FOR R50 SAVE R10',
+    'SAVE R50',
+  ]) {
+    assert.deepEqual(labelPrice(21.99, text), { price: 21.99, cardPrice: null }, text);
+  }
+});
+
+test('prices read per product win, and a shared saving is never guessed', () => {
+  const milk = { name: 'Milk', price: 34.99 };
+  const bread = { name: 'Bread', price: 18.99 };
+  const read = (products: object[]) =>
+    parseScanResponse({ products, recognized_text: 'SAVE R5 WITH CARD' });
+  const perProduct = read([{ ...milk, normal_price: 39.99, card_price: 34.99 }, bread]);
+  assert.deepEqual(perProduct.products.map((p) => [p.price, p.cardPrice]), [[39.99, 34.99], [18.99, null]]);
+  assert.equal(perProduct.unclearSaving, false);
+  const shared = read([milk, bread]);
+  assert.deepEqual(shared.products.map((p) => p.cardPrice), [null, null]);
+  assert.equal(shared.unclearSaving, true);
+});
+
+test('basket totals with and without the card', () => {
+  let items = addToBasket([], 'Koo', 29.99, 22.99);
+  items = addToBasket(items, 'Koo', 29.99, 22.99);
+  items = addToBasket(items, 'Koo', 29.99);
+  items = addToBasket(items, 'Bread', 18.99);
+  assert.deepEqual(items.map((i) => i.quantity), [2, 1, 1]);
+  assert.equal(basketTotal(items, true), 94.96);
+  assert.equal(basketTotal(items, false), 108.96);
+});
+
+const receipt = (created_at: string, unit_price: number, more: Partial<Receipt['items'][0]> = {}, store_name = 'Shoprite'): Receipt => ({
+  id: created_at,
+  created_at,
+  store_name,
+  items: [{ name: 'Milk', quantity: 2, unit_price, line_total: unit_price * 2, ...more }],
+  total: unit_price * 2,
+});
+
+test('slips show what the card saved or would have saved', () => {
+  const prices = { normal_price: 30, card_price: 25 };
+  const withCard = receipt('2027-01-01T10:00:00', 25, prices);
+  const without = receipt('2027-01-01T10:00:00', 30, prices);
+  assert.deepEqual(cardSavings(withCard.items), { saved: 10, missed: 0 });
+  assert.deepEqual(cardSavings(without.items), { saved: 0, missed: 10 });
+  assert.match(receiptHtml(withCard), /Without card<\/td><td class="amount">R60\.00/);
+  assert.match(receiptHtml(without), /With a savings card<\/td><td class="amount">R50\.00/);
+});
+
+test('spending analysis', () => {
+  const now = new Date('2027-03-10T12:00:00'); // A Wednesday.
+  const result = analyse(
+    [
+      receipt('2027-03-08T00:10:00', 25, { normal_price: 32, card_price: 25 }), // Monday
+      receipt('2027-03-07T23:50:00', 10, { name: 'Bread' }, 'SPAR'), // Sunday
+      receipt('2027-02-22T10:00:00', 30), // after the 10th of last month
+      receipt('2027-02-08T10:00:00', 30),
+      receipt('2026-01-01T10:00:00', 30, { name: 'Rice' }),
+    ],
+    now,
+  );
+  assert.deepEqual(result.month, { total: 70, previous: 60 });
+  assert.deepEqual(result.weeks.map((w) => w.total), [0, 60, 0, 60, 20, 50]);
+  assert.equal(result.weeks[5].label, '8 Mar');
+  assert.deepEqual(result.months.map((m) => m.total), [0, 0, 0, 0, 120, 70]);
+  assert.equal(result.saved, 14);
+  assert.deepEqual(result.stores.map((s) => [s.name, s.total]), [['Shoprite', 230], ['SPAR', 20]]);
+  const [milk] = result.products;
+  assert.deepEqual([milk.name, milk.trips, milk.everyDays], ['Milk', 3, 14]);
+  assert.deepEqual(milk.change, { from: 30, to: 32 });
+  assert.equal(analyse([], now).averageTrip, 0);
 });

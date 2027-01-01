@@ -7,6 +7,7 @@ import { AuthScreen } from './src/screens/AuthScreen.tsx';
 import { BasketScreen } from './src/screens/BasketScreen.tsx';
 import { CardsScreen } from './src/screens/CardsScreen.tsx';
 import { HomeScreen } from './src/screens/HomeScreen.tsx';
+import { InsightsScreen } from './src/screens/InsightsScreen.tsx';
 import { LocationScreen } from './src/screens/LocationScreen.tsx';
 import { ProductsScreen } from './src/screens/ProductsScreen.tsx';
 import { ProfileScreen } from './src/screens/ProfileScreen.tsx';
@@ -57,26 +58,28 @@ function PageView({ page }: { page: Page }) {
       return <ScannerScreen />;
     case 'web':
       return <WebScreen url={page.url} title={page.title} />;
+    case 'insights':
+      return <InsightsScreen />;
     case 'receipt':
-      return <ReceiptScreen receipt={page.receipt} />;
+      return <ReceiptScreen receipt={page.receipt} fromHistory={page.fromHistory} />;
   }
 }
 
 function Shell() {
-  const { tab, setTab, page, setPage, itemCount } = useApp();
+  const { tab, setTab, page, closePage, itemCount } = useApp();
   const insets = useSafeAreaInsets();
   const Screen = screens[tab];
 
   // Android's back button closes the open page, then returns to Home.
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (page) setPage(null);
+      if (page) closePage();
       else if (tab !== 'home') setTab('home');
       else return false;
       return true;
     });
     return () => subscription.remove();
-  }, [page, tab, setPage, setTab]);
+  }, [page, tab, closePage, setTab]);
 
   const darkTop = page !== null || tab === 'basket';
   return (

@@ -1,22 +1,41 @@
-export type BasketItem = { name: string; price: number; quantity: number };
+/** `price` is paid without a savings card, `cardPrice` with one. */
+export type BasketItem = {
+  name: string;
+  price: number;
+  quantity: number;
+  /** Null or missing when a card makes no difference. */
+  cardPrice?: number | null;
+};
 
 /** Amounts are added up in cents so long baskets don't pick up rounding errors. */
-const cents = (amount: number) => Math.round(amount * 100);
+export const cents = (amount: number) => Math.round(amount * 100);
 
 export const formatZar = (amount: number) => `R${amount.toFixed(2)}`;
-export const lineTotal = (item: BasketItem) => (cents(item.price) * item.quantity) / 100;
-export const basketTotal = (items: BasketItem[]) =>
-  items.reduce((sum, item) => sum + cents(item.price) * item.quantity, 0) / 100;
+/** What one of an item costs, with or without a savings card. */
+export const unitPrice = (item: BasketItem, withCard: boolean) =>
+  withCard ? (item.cardPrice ?? item.price) : item.price;
+export const lineTotal = (item: BasketItem, withCard: boolean) =>
+  (cents(unitPrice(item, withCard)) * item.quantity) / 100;
+export const basketTotal = (items: BasketItem[], withCard: boolean) =>
+  items.reduce((sum, item) => sum + cents(unitPrice(item, withCard)) * item.quantity, 0) / 100;
 
 /**
- * Adds one of a product. The same product at the same price raises the quantity;
+ * Adds one of a product. The same product at the same prices raises the quantity;
  * a different price stays a separate line so neither amount is lost.
  */
-export function addToBasket(items: BasketItem[], name: string, price: number): BasketItem[] {
+export function addToBasket(
+  items: BasketItem[],
+  name: string,
+  price: number,
+  cardPrice: number | null = null,
+): BasketItem[] {
   const index = items.findIndex(
-    (item) => item.name.toLowerCase() === name.toLowerCase() && cents(item.price) === cents(price),
+    (item) =>
+      item.name.toLowerCase() === name.toLowerCase() &&
+      cents(item.price) === cents(price) &&
+      cents(unitPrice(item, true)) === cents(cardPrice ?? price),
   );
-  if (index === -1) return [...items, { name, price, quantity: 1 }];
+  if (index === -1) return [...items, { name, price, cardPrice, quantity: 1 }];
   return setQuantity(items, index, items[index].quantity + 1);
 }
 

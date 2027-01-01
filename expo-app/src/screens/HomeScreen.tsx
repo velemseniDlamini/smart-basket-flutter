@@ -96,6 +96,21 @@ export function HomeScreen() {
         </View>
       </LinearGradient>
 
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => app.setPage({ type: 'insights' })}
+        style={styles.insights}
+      >
+        <Icon name="insights" color={colors.green} size={28} />
+        <View style={{ flex: 1 }}>
+          <Text style={{ fontSize: 16, fontWeight: '800', color: colors.ink }}>Your spending</Text>
+          <Text style={{ marginTop: 2, fontSize: 13, color: colors.muted }}>
+            See trends, usual buys and card savings
+          </Text>
+        </View>
+        <Icon name="chevron-right" color={colors.muted} />
+      </Pressable>
+
       <SectionTitle
         title="Savings cards"
         action={app.cards.length ? 'Manage' : undefined}
@@ -223,6 +238,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'rgba(255,255,255,0.15)',
+  },
+  insights: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    marginTop: 14,
+    marginHorizontal: 20,
+    padding: 16,
+    borderRadius: 18,
+    backgroundColor: colors.white,
   },
   row: { paddingHorizontal: 20, gap: 14 },
   addCard: {

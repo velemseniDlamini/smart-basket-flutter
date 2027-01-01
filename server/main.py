@@ -17,7 +17,8 @@ RATE_LIMIT_REQUESTS = 10
 DEFAULT_ALLOWED_ORIGINS = "https://velemsenidlamini.github.io"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent"
 # Tried in order, because Google regularly answers 503 when one model is busy.
-DEFAULT_GEMINI_MODELS = "gemini-3.6-flash,gemini-3.5-flash-lite,gemini-flash-latest"
+# The light model goes first: it is the quickest, and a label is a simple read.
+DEFAULT_GEMINI_MODELS = "gemini-3.5-flash-lite,gemini-3.6-flash,gemini-flash-latest"
 # Short enough to try every model before the apps give up, at 55 seconds.
 GEMINI_TIMEOUT_SECONDS = 15
 AZURE_VISION_API_VERSION = "2023-10-01"
@@ -205,6 +206,7 @@ def request_gemini(model, body, api_key):
         result["recognized_text"] = ""
     if not isinstance(result.get("receipt_text"), str):
         result["receipt_text"] = result["recognized_text"]
+    result["model"] = model
     return result
 
 

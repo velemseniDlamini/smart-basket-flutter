@@ -24,9 +24,10 @@ iPhone Camera app. If the phone can't connect, run `npx expo start --tunnel`.
   are added to the basket.
 - It is independent of the shops: no shop logos, and no prices or photos from
   their websites. The Products page is a shopping list instead.
-- You can snap the next label while earlier ones are being read, or type a
-  price. A product added before is offered again when its barcode is in view,
-  with the last price.
+- The scanner takes the photo by itself when the phone is held still on a label.
+  It waits while you check a product, and doesn't read the same label twice. A
+  product added before is offered again when its barcode is in view, with the
+  last price.
 - The basket is kept on the phone if the app closes.
 - Labels with a savings-card price, such as "SAVE R5", give both prices. The
   total uses the card price only when that store's card is saved in the app.

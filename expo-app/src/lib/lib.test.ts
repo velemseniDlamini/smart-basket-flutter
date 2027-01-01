@@ -4,7 +4,7 @@ import { code128Bars } from './barcode.ts';
 import { addToBasket, basketTotal, parsePrice, setQuantity } from './basket.ts';
 import { catalog, categories, formatCardNumber, productUrl, storeById } from './data.ts';
 import { toLiveProduct } from './liveProducts.ts';
-import { receiptHtml } from './receipt.ts';
+import { receiptHtml, SLIP_NOTICE, slipFileName } from './receipt.ts';
 import { parseScanResponse } from './scan.ts';
 
 test('the same product and price raises the quantity, a new price is a new line', () => {
@@ -66,6 +66,21 @@ test('receipt text from a label cannot inject HTML', () => {
     total: 1,
   });
   assert.ok(!html.includes('<img'));
+});
+
+test('slips carry the logo of their store and a readable file name', () => {
+  const slip = (store_name: string) => ({
+    id: '1',
+    created_at: '2027-01-01T18:44:00',
+    store_name,
+    items: [],
+    total: 0,
+  });
+  assert.ok(receiptHtml(slip('Shoprite')).includes('>SHOPRITE</text>'));
+  assert.ok(receiptHtml(slip('SPAR')).includes('>SPAR</text>'));
+  assert.ok(!receiptHtml(slip('Corner shop')).includes('<svg'));
+  assert.ok(receiptHtml(slip('SPAR')).includes(SLIP_NOTICE));
+  assert.equal(slipFileName(slip('SPAR')), 'SPAR-slip-2027-01-01-1844.pdf');
 });
 
 test('store links, categories and card numbers', () => {

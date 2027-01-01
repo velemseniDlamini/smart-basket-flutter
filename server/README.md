@@ -26,6 +26,9 @@ To use Gemini:
 GEMINI_API_KEY="your-rotated-key" /usr/bin/python3 server/main.py
 ```
 
+Several Gemini models are tried in turn, because Google answers 503 when one is
+busy. Set `GEMINI_MODELS` to a comma-separated list to change them.
+
 To prefer Azure AI Vision OCR, configure an Azure AI Vision resource endpoint
 and key:
 

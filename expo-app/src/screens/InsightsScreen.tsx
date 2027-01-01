@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button, Header, Icon } from '../components/ui.tsx';
 import { formatZar } from '../lib/basket.ts';
+import { tillDifference } from '../lib/budget.ts';
 import { analyse, type Insights, type Period, type ProductTrend } from '../lib/insights.ts';
 import { formatDate, type Receipt } from '../lib/receipt.ts';
 import { useApp } from '../state.tsx';
@@ -32,6 +33,7 @@ export function InsightsScreen() {
       {receipts?.length ? (
         <ScrollView contentContainerStyle={{ padding: 20, gap: 14, paddingBottom: insets.bottom + 24 }}>
           <Report insights={analyse(receipts)} />
+          <TillSummary receipts={receipts} />
           <History receipts={receipts} />
         </ScrollView>
       ) : (
@@ -209,6 +211,26 @@ function Spending({ weeks, months }: { weeks: Period[]; months: Period[] }) {
       </View>
       <Text style={styles.body}>
         {by === 'Weeks' ? `Week from ${open.label}` : open.label}: {formatZar(open.total)} on {trips(open.trips)}
+      </Text>
+    </Card>
+  );
+}
+
+/** What the tills charged against the shelf prices, for the trips that were compared. */
+function TillSummary({ receipts }: { receipts: Receipt[] }) {
+  const { till } = useApp();
+  const checked = receipts.filter((receipt) => till[receipt.id] !== undefined);
+  if (!checked.length) return null;
+  const differences = checked.map((receipt) => tillDifference(receipt.total, till[receipt.id]));
+  const over = differences.filter((difference) => difference > 0);
+  return (
+    <Card title="Till checks">
+      <Text style={styles.body}>
+        {over.length
+          ? `The till charged more than your total on ${over.length} of ${trips(checked.length)}, by ${formatZar(
+              over.reduce((sum, difference) => sum + difference, 0),
+            )} altogether.`
+          : `The till never charged more than your total on ${trips(checked.length)}.`}
       </Text>
     </Card>
   );

@@ -1,5 +1,3 @@
-import type { StoreId } from './data.ts';
-
 /** What a barcode was the last time the shopper added it. */
 export type KnownProduct = { name: string; price: number; cardPrice: number | null; seen: string };
 export type KnownProducts = Record<string, KnownProduct>;
@@ -7,7 +5,7 @@ export type KnownProducts = Record<string, KnownProduct>;
 const MAX_KNOWN = 500;
 
 /** Prices differ between shops, so each shop's products are kept apart. */
-export const productKey = (store: StoreId, barcode: string) => `${store}:${barcode}`;
+export const productKey = (store: string, barcode: string) => `${store}:${barcode}`;
 
 /** Keeps the product, and drops the ones not seen for longest when there are too many. */
 export function remember(

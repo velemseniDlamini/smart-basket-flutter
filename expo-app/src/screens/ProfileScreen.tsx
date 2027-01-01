@@ -80,6 +80,12 @@ export function ProfileScreen() {
           onPress={() => app.setPage({ type: 'insights' })}
         />
         <Row
+          icon="privacy-tip"
+          title="Your data"
+          subtitle="What is kept, and how to delete it"
+          onPress={() => app.setPage({ type: 'privacy' })}
+        />
+        <Row
           icon="storefront"
           title="Current store"
           subtitle={app.store?.name ?? 'None selected'}

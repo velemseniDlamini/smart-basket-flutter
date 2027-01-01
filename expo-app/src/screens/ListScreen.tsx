@@ -18,14 +18,15 @@ export function ListScreen() {
   );
   const items = [...app.list].sort((a, b) => Number(a.done) - Number(b.done));
 
-  const add = () => {
-    app.addToList(text);
+  const add = (name: string) => {
+    app.addToList(name);
     setText('');
   };
 
   return (
     <ScrollView
       keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
       automaticallyAdjustKeyboardInsets
       contentContainerStyle={{ gap: 14, padding: 20, paddingTop: insets.top + 12, paddingBottom: 24 }}
     >
@@ -47,13 +48,14 @@ export function ListScreen() {
           placeholderTextColor={colors.muted}
           value={text}
           onChangeText={setText}
-          onSubmitEditing={add}
+          // Fast typing can be ahead of the state, so this takes the field's own text.
+          onSubmitEditing={({ nativeEvent }) => add(nativeEvent.text)}
           submitBehavior="submit"
           returnKeyType="done"
           maxLength={80}
           style={{ flex: 1, minHeight: 50, paddingHorizontal: 14, fontSize: 16, color: colors.ink }}
         />
-        <IconButton icon="add" label="Add to list" color={colors.green} onPress={add} />
+        <IconButton icon="add" label="Add to list" color={colors.green} onPress={() => add(text)} />
       </View>
 
       {items.length > 0 ? (

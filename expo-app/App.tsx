@@ -10,6 +10,7 @@ import { HomeScreen } from './src/screens/HomeScreen.tsx';
 import { InsightsScreen } from './src/screens/InsightsScreen.tsx';
 import { ListScreen } from './src/screens/ListScreen.tsx';
 import { LocationScreen } from './src/screens/LocationScreen.tsx';
+import { PrivacyScreen } from './src/screens/PrivacyScreen.tsx';
 import { ProfileScreen } from './src/screens/ProfileScreen.tsx';
 import { ReceiptScreen } from './src/screens/ReceiptScreen.tsx';
 import { ScannerScreen } from './src/screens/ScannerScreen.tsx';
@@ -56,6 +57,8 @@ function PageView({ page }: { page: Page }) {
       return <ScannerScreen />;
     case 'insights':
       return <InsightsScreen />;
+    case 'privacy':
+      return <PrivacyScreen />;
     case 'receipt':
       return <ReceiptScreen receipt={page.receipt} fromHistory={page.fromHistory} />;
   }

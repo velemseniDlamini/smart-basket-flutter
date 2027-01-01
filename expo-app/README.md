@@ -32,6 +32,12 @@ iPhone Camera app. If the phone can't connect, run `npx expo start --tunnel`.
   total uses the card price only when that store's card is saved in the app.
 - "Your spending" shows trends, usual buys, price changes and past slips from
   the saved receipts.
+- A budget for a trip shows what is left and warns near the limit.
+- After paying, you can type the till total to see if you were charged more.
+- You can add any shop, such as a local butchery.
+- You can delete a receipt or your whole account. Run
+  [`supabase/schema.sql`](../supabase/schema.sql) again to allow it; that is
+  safe to repeat and keeps the receipts you have.
 - There is no Face ID button, because Expo Go doesn't support Face ID.
 - There is no on-device text recognition. Labels are read by the server.
 

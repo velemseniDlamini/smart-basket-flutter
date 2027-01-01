@@ -2,9 +2,10 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AddShopSheet } from '../components/shops.tsx';
 import { AddCardSheet, CardFace } from '../components/savings.tsx';
 import { Button, Icon, SectionTitle } from '../components/ui.tsx';
-import { categories, programs, stores } from '../lib/data.ts';
+import { categories, storeCardName } from '../lib/data.ts';
 import { useApp } from '../state.tsx';
 import { colors } from '../theme.ts';
 
@@ -12,6 +13,7 @@ export function HomeScreen() {
   const app = useApp();
   const insets = useSafeAreaInsets();
   const [adding, setAdding] = useState(false);
+  const [addingShop, setAddingShop] = useState(false);
   const left = app.list.filter((item) => !item.done).length;
   const firstName = app.name.split(' ')[0];
 
@@ -122,7 +124,7 @@ export function HomeScreen() {
 
       <SectionTitle title="Choose a store" />
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
-        {stores.map((option) => (
+        {app.stores.map((option) => (
           <Pressable
             key={option.id}
             accessibilityRole="button"
@@ -138,12 +140,16 @@ export function HomeScreen() {
             <View style={{ flex: 1 }}>
               <Text style={{ fontSize: 16, fontWeight: '800', color: colors.ink }}>{option.name}</Text>
               <Text style={{ marginVertical: 5, fontSize: 12, color: colors.muted }}>
-                {programs[option.cardProgram].label}
+                {option.cardProgram ? storeCardName(option) : 'Your shop'}
               </Text>
               <Text style={{ fontSize: 12, fontWeight: '800', color: colors.green }}>Shop now</Text>
             </View>
           </Pressable>
         ))}
+        <Pressable accessibilityRole="button" onPress={() => setAddingShop(true)} style={styles.addCard}>
+          <Icon name="add-business" color={colors.green} size={28} />
+          <Text style={{ marginTop: 8, fontWeight: '700', color: colors.ink }}>Add a shop</Text>
+        </Pressable>
       </ScrollView>
 
       <SectionTitle title="Add to your list" />
@@ -165,6 +171,7 @@ export function HomeScreen() {
         ))}
       </ScrollView>
 
+      <AddShopSheet visible={addingShop} onClose={() => setAddingShop(false)} />
       <AddCardSheet visible={adding} onClose={() => setAdding(false)} />
     </ScrollView>
   );

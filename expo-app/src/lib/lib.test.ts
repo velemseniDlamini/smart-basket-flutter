@@ -3,8 +3,9 @@ import { test } from 'node:test';
 import { code128Bars } from './barcode.ts';
 import { addToBasket, basketTotal, parsePrice, setQuantity } from './basket.ts';
 import { labelPrice } from './cardDeal.ts';
+import { budgetState, tillDifference } from './budget.ts';
 import { cropToFrame } from './crop.ts';
-import { catalog, categories, formatCardNumber } from './data.ts';
+import { acceptsCard, addShop, catalog, categories, formatCardNumber, stores } from './data.ts';
 import { analyse } from './insights.ts';
 import { productKey, remember } from './known.ts';
 import { addToList } from './list.ts';
@@ -203,4 +204,24 @@ test('photos are cropped to what was inside the frame', () => {
   assert.ok(wide.originY >= 0 && wide.originY + wide.height <= photo.height);
   assert.equal(cropToFrame({ width: 4000, height: 3000 }, view, { x: 1, y: 1, width: 9, height: 9 }), null);
   assert.equal(cropToFrame(photo, view, null), null);
+});
+
+test('the budget warns near the limit and when it is passed', () => {
+  assert.deepEqual(budgetState(100, 500), { left: 400, used: 0.2, level: 'ok' });
+  assert.equal(budgetState(450, 500).level, 'near');
+  assert.deepEqual(budgetState(500, 500), { left: 0, used: 1, level: 'near' });
+  assert.deepEqual(budgetState(500.01, 500), { left: -0.01, used: 1, level: 'over' });
+  assert.equal(tillDifference(0.1 + 0.2, 0.3), 0);
+  assert.equal(tillDifference(45.98, 59.98), 14);
+});
+
+test('a shopper can add a shop once, with or without its card', () => {
+  const shops = addShop([], "  Sam's   Butchery ", false, 'shop-1');
+  assert.equal(shops[0].name, "Sam's Butchery");
+  assert.equal(addShop(shops, "sam's butchery", true, 'shop-2'), shops);
+  assert.equal(addShop(shops, 'Spar', true, 'shop-3'), shops);
+  const card = { id: '1', program: 'other' as const, number: '123456', nickname: '' };
+  assert.equal(acceptsCard(shops[0], [card]), false);
+  assert.equal(acceptsCard({ ...shops[0], hasCard: true }, []), true);
+  assert.equal(acceptsCard(stores[1], [{ ...card, program: 'sparRewards' }]), true);
 });

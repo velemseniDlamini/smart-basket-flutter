@@ -5,6 +5,7 @@ import {
   ActivityIndicator,
   Alert,
   BackHandler,
+  Keyboard,
   KeyboardAvoidingView,
   Linking,
   Platform,
@@ -17,6 +18,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button, IconButton } from '../components/ui.tsx';
 import { formatZar, parsePrice } from '../lib/basket.ts';
+import { budgetState } from '../lib/budget.ts';
 import { cropToFrame, type Rect, type Size } from '../lib/crop.ts';
 import type { KnownProduct } from '../lib/known.ts';
 import { formatDate } from '../lib/receipt.ts';
@@ -65,6 +67,8 @@ export function ScannerScreen() {
   const barcodes = useRef(new Map<string, number>());
   const [ready, setReady] = useState(false);
   const [snapping, setSnapping] = useState(false);
+  /** The keyboard is open. */
+  const [typing, setTyping] = useState(false);
   const [reads, setReads] = useState<Read[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [message, setMessage] = useState('');
@@ -75,6 +79,15 @@ export function ScannerScreen() {
     const controller = new AbortController();
     closing.current = controller;
     return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    const shown = Keyboard.addListener('keyboardDidShow', () => setTyping(true));
+    const hidden = Keyboard.addListener('keyboardDidHide', () => setTyping(false));
+    return () => {
+      shown.remove();
+      hidden.remove();
+    };
   }, []);
 
   const freshBarcodes = () =>
@@ -166,6 +179,7 @@ export function ScannerScreen() {
     if (product) setKnown({ ...product, code: data });
   };
 
+  const overBudget = !!app.budget && budgetState(app.total, app.budget).level === 'over';
   const pending = reads.filter((item) => item.status !== 'failed').length;
   const failed = reads.find((item) => item.status === 'failed');
   const draft = drafts[0];
@@ -244,9 +258,10 @@ export function ScannerScreen() {
       />
       <View style={[styles.topBar, { paddingTop: insets.top + 8 }]}>
         <IconButton icon="close" label="Close scanner" color={colors.white} onPress={close} style={styles.round} />
-        <View style={styles.pill}>
+        <View style={[styles.pill, overBudget && { backgroundColor: colors.red }]}>
           <Text style={{ color: colors.white, fontWeight: '700' }}>
             Basket: {app.itemCount} · {formatZar(app.total)}
+            {app.budget ? ` of ${formatZar(app.budget)}` : ''}
           </Text>
         </View>
       </View>
@@ -300,6 +315,7 @@ export function ScannerScreen() {
             key={draft.id}
             draft={draft}
             more={drafts.length - 1}
+            last={draft.barcode ? app.knownProduct(draft.barcode) : null}
             onChange={(next) => change(draft.id, next)}
             onSkip={() => dismiss(draft.id)}
             onAdd={(price, cardPrice) => add(draft, price, cardPrice)}
@@ -317,7 +333,9 @@ export function ScannerScreen() {
                 : message || 'Fit one price label in the frame and snap it.')}
           </Text>
         </View>
-        <View style={{ flexDirection: 'row', gap: 10 }}>
+        {/* The keyboard squeezes the frame, so a photo taken now would cut the label off. */}
+        {typing && <Button variant="outlined" label="Done typing" onPress={Keyboard.dismiss} />}
+        <View style={{ flexDirection: 'row', gap: 10, display: typing ? 'none' : 'flex' }}>
           <Button
             variant="outlined"
             icon="edit"
@@ -350,14 +368,20 @@ function DraftRow(props: {
   draft: Draft;
   /** How many others are waiting behind this one. */
   more: number;
+  /** The same product the last time it was added. */
+  last: KnownProduct | null;
   onChange: (next: Partial<Draft>) => void;
   onSkip: () => void;
   onAdd: (price: number, cardPrice: number | null) => void;
 }) {
-  const { draft, more } = props;
+  const { draft, more, last } = props;
+  const app = useApp();
   const price = parsePrice(draft.price);
   const cardPrice = parsePrice(draft.cardPrice);
   const cardPriceOk = !draft.cardPrice.trim() || (cardPrice !== null && price !== null && cardPrice < price);
+  const pays = app.hasCard ? (cardPrice ?? price) : price;
+  const budget = app.budget && pays ? budgetState(app.total + pays, app.budget) : null;
+  const change = last && price !== null ? price - last.price : 0;
   return (
     <View style={styles.draft}>
       <View style={{ flexDirection: 'row', alignItems: 'baseline' }}>
@@ -388,6 +412,21 @@ function DraftRow(props: {
           onChange={(text) => props.onChange({ cardPrice: text })}
         />
       </View>
+      {Math.abs(change) >= 0.005 && (
+        <Text style={{ fontSize: 13, color: colors.ink }}>
+          {formatZar(Math.abs(change))} {change > 0 ? 'more' : 'less'} than last time
+        </Text>
+      )}
+      {budget && budget.level !== 'ok' && (
+        <Text
+          accessibilityLiveRegion="polite"
+          style={{ fontSize: 13, fontWeight: '700', color: budget.level === 'over' ? colors.red : colors.ink }}
+        >
+          {budget.level === 'over'
+            ? `This puts you ${formatZar(-budget.left)} over your budget`
+            : `This leaves ${formatZar(budget.left)} of your budget`}
+        </Text>
+      )}
       <View style={{ flexDirection: 'row', gap: 8 }}>
         <Button
           variant="outlined"

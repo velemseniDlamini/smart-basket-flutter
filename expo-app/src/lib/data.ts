@@ -1,10 +1,10 @@
-export type StoreId = 'shoprite' | 'spar';
-
 export type Store = {
-  id: StoreId;
+  id: string;
   name: string;
-  /** The savings card this store accepts. */
-  cardProgram: ProgramId;
+  /** The savings card this store accepts. Null for a shop the shopper added. */
+  cardProgram: ProgramId | null;
+  /** For a shop the shopper added: they have its savings card. */
+  hasCard?: boolean;
 };
 
 /** Plain names only: the app is independent and doesn't use the shops' logos. */
@@ -17,7 +17,18 @@ export const INDEPENDENT_NOTICE =
   'Smart Basket is an independent app. It is not connected to, or approved by, any shop. ' +
   'Shop and card names belong to their owners.';
 
-export const storeById = (id: StoreId) => stores.find((s) => s.id === id)!;
+/** Adds a shopper's own shop, unless that name is already there. */
+export function addShop(shops: Store[], name: string, hasCard: boolean, id: string): Store[] {
+  const clean = name.trim().replace(/\s+/g, ' ');
+  const taken = [...stores, ...shops].some((s) => s.name.toLowerCase() === clean.toLowerCase());
+  return !clean || taken ? shops : [...shops, { id, name: clean, cardProgram: null, hasCard }];
+}
+
+export const storeCardName = (store: Store) =>
+  store.cardProgram ? programs[store.cardProgram].label : `${store.name} card`;
+/** True when the shopper can pay this store's card prices. */
+export const acceptsCard = (store: Store, cards: SavingsCard[]) =>
+  store.cardProgram ? cards.some((card) => card.program === store.cardProgram) : !!store.hasCard;
 
 export type Category = { name: string; emoji: string; tint: string };
 

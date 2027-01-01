@@ -126,6 +126,32 @@ class ProviderFallbackTests(unittest.TestCase):
         self.assertNotIn("secret", str(raised.exception))
 
 
+class GeminiModelTests(unittest.TestCase):
+    def http_error(self, code):
+        return main.HTTPError("https://example", code, "busy", {}, io.BytesIO(b"busy"))
+
+    def reply(self):
+        text = json.dumps({"products": [{"name": "Milk", "price": 18.5}]})
+        payload = {"candidates": [{"content": {"parts": [{"text": text}]}}]}
+        return io.BytesIO(json.dumps(payload).encode("utf-8"))
+
+    @patch("main.urlopen")
+    def test_a_busy_or_slow_model_hands_over_to_the_next(self, urlopen):
+        urlopen.side_effect = [self.http_error(503), TimeoutError(), self.reply()]
+        result = analyze_image(b"x", "image/jpeg", "key")
+        self.assertEqual(result["products"][0]["name"], "Milk")
+        urls = [call.args[0].full_url for call in urlopen.call_args_list]
+        self.assertEqual(len(set(urls)), 3)
+
+    @patch("main.urlopen")
+    def test_a_refused_key_is_not_retried(self, urlopen):
+        urlopen.side_effect = self.http_error(403)
+        with self.assertRaises(main.ProviderError) as raised:
+            analyze_image(b"x", "image/jpeg", "key")
+        self.assertEqual(raised.exception.reason, "gemini-3.6-flash HTTP 403")
+        self.assertEqual(urlopen.call_count, 1)
+
+
 class ProxyProtectionTests(unittest.TestCase):
     @patch.dict("os.environ", {"ALLOWED_ORIGINS": "https://shop.example"})
     def test_allows_configured_origin_and_non_browser_request(self):

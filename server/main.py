@@ -15,10 +15,11 @@ MAX_IMAGE_BYTES = 8 * 1024 * 1024
 RATE_LIMIT_WINDOW_SECONDS = 60
 RATE_LIMIT_REQUESTS = 10
 DEFAULT_ALLOWED_ORIGINS = "https://velemsenidlamini.github.io"
-GEMINI_URL = (
-    "https://generativelanguage.googleapis.com/v1beta/models/"
-    "gemini-flash-latest:generateContent"
-)
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent"
+# Tried in order, because Google regularly answers 503 when one model is busy.
+DEFAULT_GEMINI_MODELS = "gemini-3.6-flash,gemini-3.5-flash-lite,gemini-flash-latest"
+# Short enough to try every model before the apps give up, at 55 seconds.
+GEMINI_TIMEOUT_SECONDS = 15
 AZURE_VISION_API_VERSION = "2023-10-01"
 DEFAULT_AZURE_CONTENT_UNDERSTANDING_ENDPOINT = (
     "https://rg-uemgta3-3000-resource-6159.services.ai.azure.com/"
@@ -153,8 +154,26 @@ def analyze_image(image_bytes, mime_type, api_key):
             },
         }
     ).encode("utf-8")
+    failures = []
+    for model in gemini_models():
+        try:
+            return request_gemini(model, body, api_key)
+        except ProviderError as error:
+            print("{} error: {}".format(model, error), flush=True)
+            failures.append("{} {}".format(model, error.reason))
+            if error.reason in {"HTTP 401", "HTTP 403"}:
+                break  # The key is refused, so the other models would fail too.
+    raise ProviderError("No Gemini model could read the image", ", ".join(failures))
+
+
+def gemini_models():
+    configured = os.environ.get("GEMINI_MODELS") or DEFAULT_GEMINI_MODELS
+    return [model.strip() for model in configured.split(",") if model.strip()]
+
+
+def request_gemini(model, body, api_key):
     request = Request(
-        GEMINI_URL,
+        GEMINI_URL.format(model),
         data=body,
         headers={
             "Content-Type": "application/json",
@@ -164,20 +183,24 @@ def analyze_image(image_bytes, mime_type, api_key):
     )
 
     try:
-        with urlopen(request, timeout=45) as response:
+        with urlopen(request, timeout=GEMINI_TIMEOUT_SECONDS) as response:
             gemini_response = json.loads(response.read().decode("utf-8"))
+        parts = gemini_response["candidates"][0]["content"]["parts"]
+        result = json.loads(parts[0]["text"])
     except HTTPError as error:
+        raise ProviderError(http_error_detail(error), "HTTP {}".format(error.code)) from error
+    except TimeoutError as error:
+        raise ProviderError("timed out", "timed out") from error
+    except URLError as error:
+        timed_out = isinstance(error.reason, TimeoutError)
         raise ProviderError(
-            "Gemini request failed: " + http_error_detail(error),
-            "HTTP {}".format(error.code),
+            str(error), "timed out" if timed_out else "could not connect"
         ) from error
-    except (URLError, TimeoutError) as error:
-        raise ProviderError("Gemini request failed: {}".format(error), "could not connect") from error
+    except (LookupError, TypeError, ValueError) as error:
+        raise ProviderError("unexpected response: {!r}".format(error), "unexpected response") from error
 
-    parts = gemini_response["candidates"][0]["content"]["parts"]
-    result = json.loads(parts[0]["text"])
-    if not isinstance(result.get("products"), list):
-        raise RuntimeError("Gemini returned an invalid product list")
+    if not isinstance(result, dict) or not isinstance(result.get("products"), list):
+        raise ProviderError("invalid product list", "unexpected response")
     if not isinstance(result.get("recognized_text"), str):
         result["recognized_text"] = ""
     if not isinstance(result.get("receipt_text"), str):

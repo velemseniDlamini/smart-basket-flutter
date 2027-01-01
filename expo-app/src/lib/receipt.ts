@@ -1,13 +1,35 @@
-import { formatZar } from './basket.ts';
+import { cents, formatZar } from './basket.ts';
 import { stores, type StoreId } from './data.ts';
 
 export type Receipt = {
   id: string;
   created_at: string;
   store_name: string;
-  items: { name: string; quantity: number; unit_price: number; line_total: number }[];
+  items: ReceiptItem[];
   total: number;
 };
+
+export type ReceiptItem = {
+  name: string;
+  quantity: number;
+  /** What was paid for one. */
+  unit_price: number;
+  line_total: number;
+  /** Both prices of an item that is cheaper with a savings card. */
+  normal_price?: number;
+  card_price?: number;
+};
+
+/** What a savings card took off these items, and what it could have taken off. */
+export function cardSavings(items: ReceiptItem[]) {
+  let saved = 0;
+  let missed = 0;
+  for (const item of items) {
+    saved += cents((item.normal_price ?? item.unit_price) - item.unit_price) * item.quantity;
+    missed += cents(item.unit_price - (item.card_price ?? item.unit_price)) * item.quantity;
+  }
+  return { saved: saved / 100, missed: missed / 100 };
+}
 
 const escapeHtml = (text: string) =>
   text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
@@ -56,6 +78,9 @@ const logoSvg: Record<StoreId, string> = {
 /** The slip shown in the app, which is also the PDF that is saved. */
 export function receiptHtml(receipt: Receipt) {
   const store = receiptStore(receipt);
+  const { saved, missed } = cardSavings(receipt.items);
+  const row = (label: string, value: string) =>
+    `<tr><td>${label}</td><td class="amount">${value}</td></tr>`;
   const rows = receipt.items
     .map(
       (item) =>
@@ -80,9 +105,16 @@ export function receiptHtml(receipt: Receipt) {
     <p>Receipt: ${escapeHtml(receipt.id)}<br>Date: ${escapeHtml(
       formatDate(receipt.created_at),
     )}</p>
-    <table>${rows}<tr class="total"><td>TOTAL</td><td class="amount">${formatZar(
+    <table>${rows}${
+      saved > 0
+        ? row('Without card', formatZar(receipt.total + saved)) +
+          row('Card savings', `-${formatZar(saved)}`)
+        : ''
+    }<tr class="total"><td>TOTAL</td><td class="amount">${formatZar(
       receipt.total,
-    )}</td></tr></table>
+    )}</td></tr>${
+      missed > 0 ? row('With a savings card', formatZar(receipt.total - missed)) : ''
+    }</table>
     <p style="text-align:center"><strong>${SLIP_NOTICE}</strong></p>
   </body></html>`;
 }

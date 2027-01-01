@@ -1,5 +1,12 @@
-export type ScannedProduct = { name: string; price: number };
-export type ScanResult = { products: ScannedProduct[]; text: string };
+import { labelPrice, mentionsSaving, type LabelPrice } from './cardDeal.ts';
+
+export type ScannedProduct = LabelPrice & { name: string };
+export type ScanResult = {
+  products: ScannedProduct[];
+  text: string;
+  /** The photo shows a saving, but it isn't clear which product it belongs to. */
+  unclearSaving: boolean;
+};
 
 /**
  * Label wording that the reader can return as if it were a product: savings,
@@ -24,10 +31,15 @@ export function parseScanResponse(body: unknown): ScanResult {
     const key = name.toLowerCase();
     if (!isProductName(name) || !(raw.price > 0) || seen.has(key)) continue;
     seen.add(key);
-    products.push({ name, price: raw.price });
+    const { normal_price: normal, card_price: card } = raw;
+    const deal = typeof normal === 'number' && typeof card === 'number' && card > 0 && card < normal;
+    products.push({ name, price: deal ? normal : raw.price, cardPrice: deal ? card : null });
   }
-  return {
-    products,
-    text: typeof data.recognized_text === 'string' ? data.recognized_text.trim() : '',
-  };
+  const text = typeof data.recognized_text === 'string' ? data.recognized_text.trim() : '';
+  const noDeal = products.every((product) => product.cardPrice === null);
+  // The label's wording belongs to the product only when there is just one.
+  if (noDeal && products.length === 1) {
+    Object.assign(products[0], labelPrice(products[0].price, text));
+  }
+  return { products, text, unclearSaving: noDeal && products.length > 1 && mentionsSaving(text) };
 }

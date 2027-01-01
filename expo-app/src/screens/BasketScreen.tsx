@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { StoreLogo } from '../components/StoreLogo.tsx';
 import { Button, Header, Icon, IconButton } from '../components/ui.tsx';
-import { formatZar, lineTotal } from '../lib/basket.ts';
-import { stores } from '../lib/data.ts';
+import { formatZar, lineTotal, unitPrice } from '../lib/basket.ts';
+import { programs, stores } from '../lib/data.ts';
 import { useApp } from '../state.tsx';
 import { colors } from '../theme.ts';
 
@@ -51,6 +51,8 @@ function Shopping() {
   const app = useApp();
   const [saving, setSaving] = useState(false);
   const store = app.store!;
+  const cardName = programs[store.cardProgram].label;
+  const cardSaving = app.totalWithoutCard - app.totalWithCard;
 
   const leave = () => {
     if (!app.basket.length) {
@@ -129,7 +131,16 @@ function Shopping() {
           <View style={styles.item}>
             <View style={{ flex: 1 }}>
               <Text style={{ fontSize: 15, fontWeight: '600', color: colors.ink }}>{item.name}</Text>
-              <Text style={{ marginTop: 3, fontSize: 13, color: colors.muted }}>{formatZar(item.price)} each</Text>
+              <Text style={{ marginTop: 3, fontSize: 13, color: colors.muted }}>
+                {formatZar(unitPrice(item, app.hasCard))} each
+              </Text>
+              {item.cardPrice != null && (
+                <Text style={{ marginTop: 2, fontSize: 12, color: colors.muted }}>
+                  {app.hasCard
+                    ? `${formatZar(item.price)} without card`
+                    : `${formatZar(item.cardPrice)} with card`}
+                </Text>
+              )}
             </View>
             <IconButton
               icon={item.quantity === 1 ? 'delete-outline' : 'remove-circle-outline'}
@@ -146,11 +157,30 @@ function Shopping() {
               size={22}
               onPress={() => app.changeQuantity(index, item.quantity + 1)}
             />
-            <Text style={styles.itemTotal}>{formatZar(lineTotal(item))}</Text>
+            <Text style={styles.itemTotal}>{formatZar(lineTotal(item, app.hasCard))}</Text>
           </View>
         )}
       />
       <View style={styles.footer}>
+        {cardSaving > 0 && (
+          <View style={styles.cardBox}>
+            <PriceRow label={`With ${cardName}`} amount={app.totalWithCard} selected={app.hasCard} />
+            <PriceRow label="Without a card" amount={app.totalWithoutCard} selected={!app.hasCard} />
+            {app.hasCard ? (
+              <Text style={styles.cardNote}>Your card saves you {formatZar(cardSaving)}</Text>
+            ) : (
+              <Pressable
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={() => app.setPage({ type: 'cards' })}
+              >
+                <Text style={[styles.cardNote, { textDecorationLine: 'underline' }]}>
+                  Add your card to save {formatZar(cardSaving)}
+                </Text>
+              </Pressable>
+            )}
+          </View>
+        )}
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' }}>
           <Text style={{ fontSize: 15, color: colors.muted }}>{itemsLabel(app.itemCount)}</Text>
           <Text accessibilityLabel={`Total ${formatZar(app.total)}`} style={styles.total}>
@@ -177,6 +207,19 @@ function Shopping() {
           />
         </View>
       </View>
+    </View>
+  );
+}
+
+function PriceRow(props: { label: string; amount: number; selected: boolean }) {
+  const text = { fontSize: 14, fontWeight: props.selected ? '800' : '500', color: colors.ink } as const;
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+      <View style={{ width: 18 }}>
+        {props.selected && <Icon name="check-circle" size={18} color={colors.green} />}
+      </View>
+      <Text style={[text, { flex: 1 }]}>{props.label}</Text>
+      <Text style={text}>{formatZar(props.amount)}</Text>
     </View>
   );
 }
@@ -209,5 +252,7 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: colors.border,
   },
+  cardBox: { gap: 8, padding: 12, borderRadius: 14, backgroundColor: colors.greenPale },
+  cardNote: { fontSize: 13, fontWeight: '700', color: colors.greenDark },
   total: { fontSize: 24, fontWeight: '800', color: colors.green },
 });

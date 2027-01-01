@@ -10,6 +10,7 @@ import { Button, Header, Icon } from '../components/ui.tsx';
 import { formatZar } from '../lib/basket.ts';
 import {
   formatDate,
+  cardSavings,
   receiptHtml,
   receiptStore,
   SLIP_NOTICE,
@@ -27,13 +28,14 @@ async function saveSlip(receipt: Receipt) {
   await Sharing.shareAsync(pdf.uri, { mimeType: 'application/pdf', dialogTitle: 'Save slip' });
 }
 
-export function ReceiptScreen({ receipt }: { receipt: Receipt }) {
-  const { setPage } = useApp();
+export function ReceiptScreen({ receipt, fromHistory }: { receipt: Receipt; fromHistory?: boolean }) {
+  const { closePage } = useApp();
   const insets = useSafeAreaInsets();
   const [viewing, setViewing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [printing, setPrinting] = useState(false);
   const store = receiptStore(receipt);
+  const { saved, missed } = cardSavings(receipt.items);
   const count = receipt.items.reduce((sum, item) => sum + item.quantity, 0);
 
   // Android's back button returns from the slip before closing the page.
@@ -73,8 +75,8 @@ export function ReceiptScreen({ receipt }: { receipt: Receipt }) {
   return (
     <View style={{ flex: 1 }}>
       <Header
-        title={viewing ? 'Your slip' : 'Receipt ready'}
-        onBack={() => (viewing ? setViewing(false) : setPage(null))}
+        title={viewing ? 'Your slip' : fromHistory ? 'Receipt' : 'Receipt ready'}
+        onBack={() => (viewing ? setViewing(false) : closePage())}
       />
       {viewing ? (
         <WebView
@@ -87,12 +89,24 @@ export function ReceiptScreen({ receipt }: { receipt: Receipt }) {
         <ScrollView contentContainerStyle={{ padding: 20 }}>
           <View style={styles.card}>
             {store ? <StoreLogo id={store.id} /> : <Icon name="receipt-long" size={50} color={colors.green} />}
-            <Text style={styles.title}>Your {receipt.store_name} slip is ready</Text>
+            <Text style={styles.title}>
+              {fromHistory ? `${receipt.store_name} slip` : `Your ${receipt.store_name} slip is ready`}
+            </Text>
             <Text style={{ color: colors.muted }}>{formatDate(receipt.created_at)}</Text>
             <Text style={styles.total}>{formatZar(receipt.total)}</Text>
             <Text style={{ color: colors.muted }}>
               {count} {count === 1 ? 'item' : 'items'}
             </Text>
+            {saved > 0 && (
+              <Text style={styles.savings}>
+                Your card saved {formatZar(saved)}. Without it: {formatZar(receipt.total + saved)}
+              </Text>
+            )}
+            {missed > 0 && (
+              <Text style={styles.savings}>
+                With a savings card: {formatZar(receipt.total - missed)} ({formatZar(missed)} less)
+              </Text>
+            )}
             <Text style={styles.notice}>{SLIP_NOTICE}</Text>
           </View>
           <Button
@@ -126,6 +140,7 @@ const styles = StyleSheet.create({
   card: { alignItems: 'center', padding: 28, borderRadius: 18, backgroundColor: colors.white },
   title: { marginTop: 18, marginBottom: 4, fontSize: 18, fontWeight: '800', textAlign: 'center', color: colors.ink },
   total: { marginTop: 16, fontSize: 30, fontWeight: '800', color: colors.green },
+  savings: { marginTop: 12, fontSize: 14, fontWeight: '600', textAlign: 'center', color: colors.ink },
   notice: { marginTop: 18, fontSize: 13, lineHeight: 18, textAlign: 'center', color: colors.muted },
   actions: { flexDirection: 'row', gap: 12, paddingHorizontal: 20, paddingTop: 12 },
 });

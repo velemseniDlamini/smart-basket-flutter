@@ -74,6 +74,12 @@ export function ProfileScreen() {
           onPress={() => app.setPage({ type: 'cards' })}
         />
         <Row
+          icon="insights"
+          title="Spending and receipts"
+          subtitle="Trends, card savings and past slips"
+          onPress={() => app.setPage({ type: 'insights' })}
+        />
+        <Row
           icon="storefront"
           title="Current store"
           subtitle={app.store?.name ?? 'None selected'}

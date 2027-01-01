@@ -24,7 +24,7 @@ const AUTO_SCAN_MS = 7000;
 const PHOTO_WIDTH = 1280;
 
 /** A product read from a label, waiting for the shopper to check it. */
-type Draft = { id: number; name: string; price: string };
+type Draft = { id: number; name: string; price: string; cardPrice: string };
 
 export function ScannerScreen() {
   const app = useApp();
@@ -71,11 +71,18 @@ export function ScannerScreen() {
         (product) => manual || !handled.current.has(product.name.toLowerCase()),
       );
       setDrafts(
-        found.map((p) => ({ id: nextId.current++, name: p.name, price: p.price.toFixed(2) })),
+        found.map((p) => ({
+          id: nextId.current++,
+          name: p.name,
+          price: p.price.toFixed(2),
+          cardPrice: p.cardPrice?.toFixed(2) ?? '',
+        })),
       );
       setMessage(
         found.length
-          ? ''
+          ? result.unclearSaving
+            ? 'There is a saving in this photo, but more than one label. Type the card price, or scan that label on its own.'
+            : ''
           : result.products.length
             ? 'Already handled. Move to the next label, or tap to read it again.'
             : 'No price found. Move closer and hold the label steady.',
@@ -164,15 +171,16 @@ export function ScannerScreen() {
         {drafts.length > 0 ? (
           <>
             <Text style={styles.panelTitle}>Check the label before adding</Text>
-            <ScrollView style={{ maxHeight: 250 }} keyboardShouldPersistTaps="handled">
+            {!!message && <Text style={{ fontSize: 13, color: colors.muted }}>{message}</Text>}
+            <ScrollView style={{ maxHeight: 290 }} keyboardShouldPersistTaps="handled">
               {drafts.map((draft) => (
                 <DraftRow
                   key={draft.id}
                   draft={draft}
                   onChange={(next) => change(draft.id, next)}
                   onSkip={(original) => dismiss(draft, original)}
-                  onAdd={(original, price) => {
-                    app.addProduct(draft.name.trim(), price);
+                  onAdd={(original, price, cardPrice) => {
+                    app.addProduct(draft.name.trim(), price, cardPrice);
                     dismiss(draft, original);
                     setMessage(`Added ${draft.name.trim()}`);
                   }}
@@ -210,32 +218,36 @@ function DraftRow(props: {
   draft: Draft;
   onChange: (next: Partial<Draft>) => void;
   onSkip: (original: string) => void;
-  onAdd: (original: string, price: number) => void;
+  onAdd: (original: string, price: number, cardPrice: number | null) => void;
 }) {
   const { draft } = props;
   // The name as read, so edits don't make the same label look new.
   const [original] = useState(draft.name);
   const price = parsePrice(draft.price);
+  const cardPrice = parsePrice(draft.cardPrice);
+  const cardPriceOk = !draft.cardPrice.trim() || (cardPrice !== null && price !== null && cardPrice < price);
   return (
     <View style={styles.draft}>
-      <View style={{ flexDirection: 'row', gap: 8 }}>
-        <TextInput
-          accessibilityLabel="Product name"
-          value={draft.name}
-          onChangeText={(name) => props.onChange({ name })}
-          style={[styles.input, { flex: 1 }]}
+      <TextInput
+        accessibilityLabel="Product name"
+        value={draft.name}
+        onChangeText={(name) => props.onChange({ name })}
+        style={styles.input}
+      />
+      <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+        <PriceField
+          label="Price without card"
+          value={draft.price}
+          invalid={price === null}
+          onChange={(text) => props.onChange({ price: text })}
         />
-        <View style={[styles.input, styles.priceBox, price === null && { borderColor: colors.red }]}>
-          <Text style={{ fontSize: 16, color: colors.ink }}>R</Text>
-          <TextInput
-            accessibilityLabel="Price in rand"
-            value={draft.price}
-            onChangeText={(text) => props.onChange({ price: text })}
-            keyboardType="decimal-pad"
-            selectTextOnFocus
-            style={{ flex: 1, minWidth: 0, minHeight: 44, fontSize: 16, color: colors.ink }}
-          />
-        </View>
+        <PriceField
+          label="Price with card"
+          value={draft.cardPrice}
+          placeholder="Same"
+          invalid={!cardPriceOk}
+          onChange={(text) => props.onChange({ cardPrice: text })}
+        />
       </View>
       <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
         <Button
@@ -247,9 +259,36 @@ function DraftRow(props: {
         />
         <Button
           label="Add to basket"
-          disabled={price === null || !draft.name.trim()}
-          onPress={() => price !== null && props.onAdd(original, price)}
+          disabled={price === null || !cardPriceOk || !draft.name.trim()}
+          onPress={() => price !== null && props.onAdd(original, price, cardPrice)}
           style={{ flex: 2, minHeight: 44 }}
+        />
+      </View>
+    </View>
+  );
+}
+
+function PriceField(props: {
+  label: string;
+  value: string;
+  placeholder?: string;
+  invalid: boolean;
+  onChange: (text: string) => void;
+}) {
+  return (
+    <View style={{ flex: 1 }}>
+      <Text style={{ marginBottom: 4, fontSize: 12, color: colors.muted }}>{props.label}</Text>
+      <View style={[styles.input, styles.priceBox, props.invalid && { borderColor: colors.red }]}>
+        <Text style={{ fontSize: 16, color: colors.ink }}>R</Text>
+        <TextInput
+          accessibilityLabel={props.label}
+          value={props.value}
+          placeholder={props.placeholder}
+          placeholderTextColor={colors.muted}
+          onChangeText={props.onChange}
+          keyboardType="decimal-pad"
+          selectTextOnFocus
+          style={{ flex: 1, minWidth: 0, minHeight: 44, fontSize: 16, color: colors.ink }}
         />
       </View>
     </View>
@@ -300,5 +339,5 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: colors.ink,
   },
-  priceBox: { width: 108, flexDirection: 'row', alignItems: 'center', gap: 4 },
+  priceBox: { flexDirection: 'row', alignItems: 'center', gap: 4 },
 });

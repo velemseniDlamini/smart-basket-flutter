@@ -1,5 +1,7 @@
 # Smart Basket
 
+To run the app in Expo Go on a phone, see [`expo-app/`](expo-app/README.md).
+
 ## GitHub Pages
 
 The `Deploy Flutter Web to GitHub Pages` workflow builds and publishes the app

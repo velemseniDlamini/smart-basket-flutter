@@ -5,14 +5,12 @@ import { useEffect, useState } from 'react';
 import { Alert, BackHandler, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
-import { StoreLogo } from '../components/StoreLogo.tsx';
 import { Button, Header, Icon } from '../components/ui.tsx';
 import { formatZar } from '../lib/basket.ts';
 import {
   formatDate,
   cardSavings,
   receiptHtml,
-  receiptStore,
   SLIP_NOTICE,
   slipFileName,
   type Receipt,
@@ -34,7 +32,6 @@ export function ReceiptScreen({ receipt, fromHistory }: { receipt: Receipt; from
   const [viewing, setViewing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [printing, setPrinting] = useState(false);
-  const store = receiptStore(receipt);
   const { saved, missed } = cardSavings(receipt.items);
   const count = receipt.items.reduce((sum, item) => sum + item.quantity, 0);
 
@@ -88,7 +85,7 @@ export function ReceiptScreen({ receipt, fromHistory }: { receipt: Receipt; from
       ) : (
         <ScrollView contentContainerStyle={{ padding: 20 }}>
           <View style={styles.card}>
-            {store ? <StoreLogo id={store.id} /> : <Icon name="receipt-long" size={50} color={colors.green} />}
+            <Icon name="receipt-long" size={50} color={colors.green} />
             <Text style={styles.title}>
               {fromHistory ? `${receipt.store_name} slip` : `Your ${receipt.store_name} slip is ready`}
             </Text>

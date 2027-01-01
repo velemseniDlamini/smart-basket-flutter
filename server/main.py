@@ -98,7 +98,20 @@ def parse_image_request(payload):
     return image_bytes, mime_type
 
 
-def analyze_image(image_bytes, mime_type, api_key):
+RECEIPT_TEXT_PROMPT = (
+    " Format receipt_text "
+    "as a compact receipt using these "
+    "lines where visible: STORE, DATE, ITEM | QTY | UNIT PRICE | LINE TOTAL, "
+    "then SUBTOTAL, DISCOUNT, TAX, and TOTAL. Omit fields that are not visible; "
+    "do not invent quantities, totals, store names, or receipt details. For a "
+    "single shelf label, format its receipt_text as one item row with the exact "
+    "visible product name and price. Use R for displayed South African rand "
+    "amounts in receipt_text."
+)
+
+
+def analyze_image(image_bytes, mime_type, api_key, brief=False):
+    """Reads a label with Gemini. `brief` leaves out receipt_text, to answer sooner."""
     prompt = (
         "This image is part of a Shoprite shelf-label recognition task. Read the "
         "individual shelf price ticket closest to each visible product, rather "
@@ -115,8 +128,9 @@ def analyze_image(image_bytes, mime_type, api_key):
         "Transcribe the ticket as OCR. "
         "Return only JSON with this shape: "
         '{"products":[{"name":"string","price":number|null,'
-        '"normal_price":number|null,"card_price":number|null,"confidence":number}],"recognized_text":"string",'
-        '"receipt_text":"string"}. '
+        '"normal_price":number|null,"card_price":number|null,"confidence":number}],"recognized_text":"string"'
+        + ("" if brief else ',"receipt_text":"string"')
+        + "}. "
         "List each distinct product whose name and price can be read. Use a numeric "
         "price in South African rand, without a currency symbol. Set price to null "
         "when it is not clearly printed, and never infer or guess a value. When a "
@@ -126,40 +140,31 @@ def analyze_image(image_bytes, mime_type, api_key):
         "recognized_text as a faithful transcription of all legible text on the "
         "target ticket, preserving wording, line breaks, currency markers, decimals, "
         "unit-price text, loyalty/promotion wording, and dates. Keep unrelated "
-        "background text out when it is not part of the ticket. Format receipt_text "
-        "as a compact receipt using these "
-        "lines where visible: STORE, DATE, ITEM | QTY | UNIT PRICE | LINE TOTAL, "
-        "then SUBTOTAL, DISCOUNT, TAX, and TOTAL. Omit fields that are not visible; "
-        "do not invent quantities, totals, store names, or receipt details. For a "
-        "single shelf label, format its receipt_text as one item row with the exact "
-        "visible product name and price. Use R for displayed South African rand "
-        "amounts in receipt_text."
+        "background text out when it is not part of the ticket."
+        + ("" if brief else RECEIPT_TEXT_PROMPT)
     )
-    body = json.dumps(
-        {
-            "contents": [
-                {
-                    "parts": [
-                        {"text": prompt},
-                        {
-                            "inline_data": {
-                                "mime_type": mime_type,
-                                "data": base64.b64encode(image_bytes).decode("ascii"),
-                            }
-                        },
-                    ]
-                }
-            ],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                # Flash models default to "medium", which made reads take up to
-                # 45 seconds. "low" is the least thinking they all accept.
-                "thinkingConfig": {"thinkingLevel": "low"},
-            },
-        }
-    ).encode("utf-8")
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": prompt},
+                    {
+                        "inline_data": {
+                            "mime_type": mime_type,
+                            "data": base64.b64encode(image_bytes).decode("ascii"),
+                        }
+                    },
+                ]
+            }
+        ],
+        "generationConfig": {"responseMimeType": "application/json"},
+    }
     failures = []
     for model in gemini_models():
+        # Thinking makes reads slow. Only the light models accept "minimal" everywhere.
+        level = "minimal" if "flash-lite" in model else "low"
+        payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": level}
+        body = json.dumps(payload).encode("utf-8")
         try:
             return request_gemini(model, body, api_key)
         except ProviderError as error:
@@ -419,7 +424,7 @@ def analyze_azure_vision(image_bytes, mime_type, endpoint, api_key):
     }
 
 
-def configured_providers():
+def configured_providers(brief=False):
     """Readers that have settings, in the order they are tried."""
     env = os.environ.get
     providers = []
@@ -453,12 +458,14 @@ def configured_providers():
     if env("GEMINI_API_KEY"):
         providers.append((
             "Gemini",
-            lambda image, mime_type: analyze_image(image, mime_type, env("GEMINI_API_KEY")),
+            lambda image, mime_type: analyze_image(
+                image, mime_type, env("GEMINI_API_KEY"), brief
+            ),
         ))
     return providers
 
 
-def analyze_configured_image(image_bytes, mime_type):
+def analyze_configured_image(image_bytes, mime_type, brief=False):
     """Tries each reader until one finds a product.
 
     Plain OCR often returns shelf prices without a decimal point ("2499"), so a
@@ -466,7 +473,7 @@ def analyze_configured_image(image_bytes, mime_type):
     """
     failures = []
     without_products = None
-    for name, analyze in configured_providers():
+    for name, analyze in configured_providers(brief):
         try:
             result = analyze(image_bytes, mime_type)
         except (RuntimeError, LookupError, TypeError, ValueError, OSError) as error:
@@ -542,7 +549,9 @@ class GeminiProxyHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            result = analyze_configured_image(image_bytes, mime_type)
+            result = analyze_configured_image(
+                image_bytes, mime_type, payload.get("brief") is True
+            )
         except AllProvidersFailed as error:
             self._send_json(
                 502,

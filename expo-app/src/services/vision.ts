@@ -15,7 +15,7 @@ export async function analyzeImage(base64: string, signal: AbortSignal): Promise
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ image_base64: base64, mime_type: 'image/jpeg' }),
+      body: JSON.stringify({ image_base64: base64, mime_type: 'image/jpeg', brief: true }),
       signal: timeout.signal,
     });
     const body = await response.json().catch(() => null);

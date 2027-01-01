@@ -18,7 +18,8 @@ services:
       - key: AZURE_CONTENT_UNDERSTANDING_KEY
         sync: false
       - key: AZURE_CONTENT_UNDERSTANDING_ENABLED
-        value: "true"
+        # Turned off: there is no Azure key, so every scan waited for it to fail.
+        value: "false"
       - key: AZURE_CONTENT_UNDERSTANDING_ANALYZER
         value: prebuilt-read
       - key: ALLOWED_ORIGINS

@@ -17,22 +17,30 @@ import {
   type BasketItem,
 } from './lib/basket.ts';
 import { storeById, type SavingsCard, type Store, type StoreId } from './lib/data.ts';
+import { addToList, type ListItem } from './lib/list.ts';
+import { productKey, remember, type KnownProducts } from './lib/known.ts';
 import type { Receipt } from './lib/receipt.ts';
 import { locate, type LocationState } from './services/location.ts';
 import { supabase } from './services/supabase.ts';
 
-export type Tab = 'home' | 'products' | 'basket' | 'profile';
+export type Tab = 'home' | 'list' | 'basket' | 'profile';
 /** A full-screen page shown above the tabs. */
 export type Page =
   | { type: 'cards' }
   | { type: 'scanner' }
-  | { type: 'web'; url: string; title: string }
   | { type: 'insights' }
   | { type: 'receipt'; receipt: Receipt; fromHistory?: boolean };
 
 /** What is kept on this phone for each account. */
-type Saved = { storeId: StoreId | null; basket: BasketItem[]; cards: SavingsCard[] };
-const EMPTY: Saved = { storeId: null, basket: [], cards: [] };
+type Saved = {
+  storeId: StoreId | null;
+  basket: BasketItem[];
+  cards: SavingsCard[];
+  list: ListItem[];
+  /** Products added before, by shop and barcode. */
+  known: KnownProducts;
+};
+const EMPTY: Saved = { storeId: null, basket: [], cards: [], list: [], known: {} };
 /** The history covers this many of the latest receipts. */
 const MAX_RECEIPTS = 500;
 const LOCATION_ASKED = 'location_prompt_done';
@@ -174,6 +182,33 @@ function useAppValue() {
       setSaved((s) => ({ ...s, basket: addToBasket(s.basket, productName, price, cardPrice) })),
     changeQuantity: (index: number, quantity: number) =>
       setSaved((s) => ({ ...s, basket: setQuantity(s.basket, index, quantity) })),
+    /** A product added before with this barcode at this store. */
+    knownProduct: (barcode: string) =>
+      store ? (saved.known[productKey(store.id, barcode)] ?? null) : null,
+    rememberProduct: (barcode: string, name: string, price: number, cardPrice: number | null) =>
+      setSaved((s) =>
+        s.storeId
+          ? {
+              ...s,
+              known: remember(s.known, productKey(s.storeId, barcode), {
+                name,
+                price,
+                cardPrice,
+                seen: new Date().toISOString(),
+              }),
+            }
+          : s,
+      ),
+    list: saved.list,
+    addToList: (itemName: string) => setSaved((s) => ({ ...s, list: addToList(s.list, itemName) })),
+    toggleListItem: (itemName: string) =>
+      setSaved((s) => ({
+        ...s,
+        list: s.list.map((item) => (item.name === itemName ? { ...item, done: !item.done } : item)),
+      })),
+    removeListItem: (itemName: string) =>
+      setSaved((s) => ({ ...s, list: s.list.filter((item) => item.name !== itemName) })),
+    clearDone: () => setSaved((s) => ({ ...s, list: s.list.filter((item) => !item.done) })),
     clearBasket: () => setSaved((s) => ({ ...s, basket: [] })),
     addCard: (card: Omit<SavingsCard, 'id'>) =>
       setSaved((s) => ({ ...s, cards: [...s.cards, { ...card, id: `${Date.now()}` }] })),

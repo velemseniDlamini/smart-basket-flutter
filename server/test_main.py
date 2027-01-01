@@ -144,6 +144,23 @@ class GeminiModelTests(unittest.TestCase):
         self.assertEqual(len(set(urls)), 3)
         self.assertIn("gemini-3.5-flash-lite", urls[0])
         self.assertEqual(result["model"], "gemini-flash-latest")
+        levels = [
+            json.loads(call.args[0].data)["generationConfig"]["thinkingConfig"]["thinkingLevel"]
+            for call in urlopen.call_args_list
+        ]
+        self.assertEqual(levels, ["minimal", "low", "low"])
+
+    @patch("main.urlopen")
+    def test_a_brief_read_does_not_ask_for_receipt_text(self, urlopen):
+        urlopen.side_effect = [self.reply(), self.reply()]
+        prompts = []
+        for brief in (True, False):
+            analyze_image(b"x", "image/jpeg", "key", brief)
+            request = json.loads(urlopen.call_args.args[0].data)
+            prompts.append(request["contents"][0]["parts"][0]["text"])
+        self.assertNotIn("receipt_text", prompts[0])
+        self.assertIn('"recognized_text":"string"}', prompts[0])
+        self.assertIn("receipt_text", prompts[1])
 
     @patch("main.urlopen")
     def test_a_refused_key_is_not_retried(self, urlopen):
@@ -219,7 +236,7 @@ class AnalyzeImageTests(unittest.TestCase):
         self.assertIn("SPAR labels", prompt)
         self.assertIn('"card_price":number|null', prompt)
         config = json.loads(request.data)["generationConfig"]
-        self.assertEqual(config["thinkingConfig"], {"thinkingLevel": "low"})
+        self.assertEqual(config["thinkingConfig"], {"thinkingLevel": "minimal"})
 
     @patch("main.urlopen")
     def test_falls_back_to_recognized_text_for_old_model_response(self, urlopen):

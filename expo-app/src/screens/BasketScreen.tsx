@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
-import { StoreLogo } from '../components/StoreLogo.tsx';
 import { Button, Header, Icon, IconButton } from '../components/ui.tsx';
 import { formatZar, lineTotal, unitPrice } from '../lib/basket.ts';
 import { programs, stores } from '../lib/data.ts';
@@ -32,12 +31,12 @@ function ChooseStore() {
               onPress={() => selectStore(store)}
               style={styles.storeCard}
             >
-              <StoreLogo id={store.id} />
+              <Icon name="storefront" size={48} color={colors.green} />
               <Text style={{ marginTop: 12, fontSize: 16, fontWeight: '700', color: colors.ink }}>
                 {store.name}
               </Text>
               <Text style={{ marginTop: 4, fontSize: 12, textAlign: 'center', color: colors.muted }}>
-                {store.description}
+                {programs[store.cardProgram].label}
               </Text>
             </Pressable>
           ))}
@@ -103,7 +102,6 @@ function Shopping() {
     <View style={{ flex: 1 }}>
       <Header
         title={store.name}
-        subtitle={store.description}
         onBack={leave}
         backLabel="Change store"
         right={

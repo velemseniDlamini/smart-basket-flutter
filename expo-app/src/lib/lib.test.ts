@@ -3,9 +3,11 @@ import { test } from 'node:test';
 import { code128Bars } from './barcode.ts';
 import { addToBasket, basketTotal, parsePrice, setQuantity } from './basket.ts';
 import { labelPrice } from './cardDeal.ts';
-import { catalog, categories, formatCardNumber, productUrl, storeById } from './data.ts';
+import { cropToFrame } from './crop.ts';
+import { catalog, categories, formatCardNumber } from './data.ts';
 import { analyse } from './insights.ts';
-import { toLiveProduct } from './liveProducts.ts';
+import { productKey, remember } from './known.ts';
+import { addToList } from './list.ts';
 import { cardSavings, receiptHtml, SLIP_NOTICE, slipFileName, type Receipt } from './receipt.ts';
 import { parseScanResponse } from './scan.ts';
 
@@ -51,14 +53,6 @@ test('scan results drop savings, old prices, unit prices and unpriced items', ()
   assert.throws(() => parseScanResponse({ error: 'x' }));
 });
 
-test('live products need a name and price, and only https images', () => {
-  assert.equal(toLiveProduct({ name: 'Milk', price: '' }), null);
-  assert.equal(
-    toLiveProduct({ name: 'Milk', price: 'R1', imageUrl: 'javascript:1' })?.imageUrl,
-    undefined,
-  );
-});
-
 test('receipt text from a label cannot inject HTML', () => {
   const html = receiptHtml({
     id: '1',
@@ -70,26 +64,14 @@ test('receipt text from a label cannot inject HTML', () => {
   assert.ok(!html.includes('<img'));
 });
 
-test('slips carry the logo of their store and a readable file name', () => {
-  const slip = (store_name: string) => ({
-    id: '1',
-    created_at: '2027-01-01T18:44:00',
-    store_name,
-    items: [],
-    total: 0,
-  });
-  assert.ok(receiptHtml(slip('Shoprite')).includes('>SHOPRITE</text>'));
-  assert.ok(receiptHtml(slip('SPAR')).includes('>SPAR</text>'));
-  assert.ok(!receiptHtml(slip('Corner shop')).includes('<svg'));
-  assert.ok(receiptHtml(slip('SPAR')).includes(SLIP_NOTICE));
-  assert.equal(slipFileName(slip('SPAR')), 'SPAR-slip-2027-01-01-1844.pdf');
+test('slips have a notice, no shop logo and a readable file name', () => {
+  const slip = { ...receipt('2027-01-01T18:44:00', 1), store_name: 'SPAR' };
+  assert.ok(receiptHtml(slip).includes(SLIP_NOTICE));
+  assert.ok(!receiptHtml(slip).includes('<svg'));
+  assert.equal(slipFileName(slip), 'SPAR-slip-2027-01-01-1844.pdf');
 });
 
-test('store links, categories and card numbers', () => {
-  assert.equal(
-    productUrl(storeById('shoprite'), 'Bread & milk'),
-    'https://www.shoprite.co.za/search?Search=Bread%20%26%20milk',
-  );
+test('categories and card numbers', () => {
   assert.ok(catalog.every((p) => categories.some((c) => c.name === p.category)));
   assert.equal(formatCardNumber('123456789'), '1234 5678 9');
 });
@@ -192,4 +174,33 @@ test('spending analysis', () => {
   assert.deepEqual([milk.name, milk.trips, milk.everyDays], ['Milk', 3, 14]);
   assert.deepEqual(milk.change, { from: 30, to: 32 });
   assert.equal(analyse([], now).averageTrip, 0);
+});
+
+test('the shopping list has each item once', () => {
+  let list = addToList([], '  White   bread ');
+  list = addToList(list.map((item) => ({ ...item, done: true })), 'white BREAD');
+  assert.deepEqual(list, [{ name: 'White bread', done: false }]);
+  assert.equal(addToList(list, '  '), list);
+});
+
+test('products are remembered per shop, and the oldest are dropped', () => {
+  const at = (seen: string) => ({ name: 'Milk', price: 30, cardPrice: null, seen });
+  let known = remember({}, productKey('spar', '600'), at('2027-01-02'), 2);
+  known = remember(known, productKey('shoprite', '600'), at('2027-01-01'), 2);
+  known = remember(known, productKey('spar', '601'), at('2027-01-03'), 2);
+  assert.deepEqual(Object.keys(known).sort(), ['spar:600', 'spar:601']);
+});
+
+test('photos are cropped to what was inside the frame', () => {
+  // A 3:4 photo fills a tall screen by height, so its sides are hidden.
+  const photo = { width: 3000, height: 4000 };
+  const view = { width: 400, height: 800 };
+  const crop = cropToFrame(photo, view, { x: 100, y: 300, width: 200, height: 100 })!;
+  // 5 photo pixels per point, 100 points hidden on each side, 20% margin.
+  assert.deepEqual(crop, { originX: 800, originY: 1400, width: 1400, height: 700 });
+  const wide = cropToFrame(photo, view, { x: 0, y: 0, width: 800, height: 900 })!;
+  assert.ok(wide.originX >= 0 && wide.originX + wide.width <= photo.width);
+  assert.ok(wide.originY >= 0 && wide.originY + wide.height <= photo.height);
+  assert.equal(cropToFrame({ width: 4000, height: 3000 }, view, { x: 1, y: 1, width: 9, height: 9 }), null);
+  assert.equal(cropToFrame(photo, view, null), null);
 });

@@ -1,14 +1,17 @@
+import { Accelerometer } from 'expo-sensors';
 import { CameraView, useCameraPermissions, type BarcodeScanningResult, type BarcodeType } from 'expo-camera';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   BackHandler,
   Keyboard,
   KeyboardAvoidingView,
   Linking,
   Platform,
+  Pressable,
   StyleSheet,
   Text,
   TextInput,
@@ -19,6 +22,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CalculatorButton } from '../components/Calculator.tsx';
 import { Button, IconButton } from '../components/ui.tsx';
 import { formatZar, parsePrice } from '../lib/basket.ts';
+import { feel, isSettled, sameLabel, waitFor, type Seen, type Steady } from '../lib/autoscan.ts';
 import { budgetState } from '../lib/budget.ts';
 import { cropToFrame, type Rect, type Size } from '../lib/crop.ts';
 import type { KnownProduct } from '../lib/known.ts';
@@ -29,9 +33,14 @@ import { colors } from '../theme.ts';
 
 const PHOTO_WIDTH = 1280;
 const CROPPED_WIDTH = 1024;
-/** The analysis server allows ten reads a minute, so only a few wait at once. */
-const MAX_READING = 2;
-const MAX_PENDING = 6;
+/** How often to check if a photo can be taken, and how often the phone's movement is read. */
+const TICK_MS = 150;
+/** Without a motion sensor, or when nothing was found, the wait before looking again. */
+const LOOK_AGAIN_MS = 5000;
+/** Photos of nothing in a row before the phone has to move first. */
+const MAX_EMPTY = 3;
+/** The camera can still be on a label this long after it was handled. */
+const SAME_LABEL_MS = 20_000;
 /** A barcode belongs to a photo only if it was in view just before it. */
 const BARCODE_FRESH_MS = 1500;
 const BARCODES: BarcodeType[] = ['ean13', 'ean8', 'upc_a', 'code128'];
@@ -44,16 +53,9 @@ type Draft = {
   cardPrice: string;
   barcode?: string;
   note?: string;
+  /** What the reader saw, before any corrections. */
+  seen?: Seen;
 };
-/** A photo of a label on its way through the reader. */
-type Read = {
-  id: number;
-  image: string;
-  barcode?: string;
-  status: 'waiting' | 'reading' | 'failed';
-  error?: string;
-};
-
 export function ScannerScreen() {
   const app = useApp();
   const insets = useSafeAreaInsets();
@@ -63,14 +65,21 @@ export function ScannerScreen() {
   const frame = useRef<ComponentRef<typeof View>>(null);
   const view = useRef<Size>(screen);
   const closing = useRef(new AbortController());
+  /** Null when the phone has no motion sensor. */
+  const steady = useRef<Steady | null>(null);
+  const sent = useRef<number[]>([]);
+  /** Photos in a row with no price in them. */
+  const empty = useRef(0);
+  /** Labels added or skipped a moment ago. */
+  const handled = useRef<(Seen & { at: number })[]>([]);
   const nextId = useRef(0);
   /** When each barcode was last in view. */
   const barcodes = useRef(new Map<string, number>());
   const [ready, setReady] = useState(false);
-  const [snapping, setSnapping] = useState(false);
+  /** A photo is being taken or read. */
+  const [busy, setBusy] = useState(false);
   /** The keyboard is open. */
   const [typing, setTyping] = useState(false);
-  const [reads, setReads] = useState<Read[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [message, setMessage] = useState('');
   const [problem, setProblem] = useState('');
@@ -91,6 +100,14 @@ export function ScannerScreen() {
     };
   }, []);
 
+  useEffect(() => {
+    Accelerometer.setUpdateInterval(TICK_MS);
+    const subscription = Accelerometer.addListener((motion) => {
+      steady.current = feel(steady.current, motion, Date.now());
+    });
+    return () => subscription.remove();
+  }, []);
+
   const freshBarcodes = () =>
     [...barcodes.current].filter(([, at]) => Date.now() - at < BARCODE_FRESH_MS).map(([code]) => code);
   /** The barcode in view. With two labels it isn't clear which one is meant. */
@@ -102,75 +119,102 @@ export function ScannerScreen() {
   const addDraft = (draft: Omit<Draft, 'id'>) =>
     setDrafts((all) => [...all, { ...draft, id: nextId.current++ }]);
 
-  /** Takes a photo and queues it, so the shopper can go on to the next label. */
-  const snap = async () => {
-    if (snapping || !camera.current) return;
-    setSnapping(true);
-    setProblem('');
-    setMessage('');
-    const code = currentBarcode();
-    try {
-      const inside = await measure(frame.current);
-      const photo = await camera.current.takePictureAsync({ quality: 0.8, shutterSound: false });
-      const crop = cropToFrame(photo, view.current, inside);
-      const context = ImageManipulator.manipulate(photo.uri);
-      if (crop) context.crop(crop);
-      const width = crop ? CROPPED_WIDTH : PHOTO_WIDTH;
-      if ((crop?.width ?? photo.width) > width) context.resize({ width });
-      const image = await (
-        await context.renderAsync()
-      ).saveAsync({ base64: true, compress: 0.7, format: SaveFormat.JPEG });
-      setReads((all) => [
-        ...all,
-        { id: nextId.current++, image: image.base64 ?? '', barcode: code, status: 'waiting' },
-      ]);
-    } catch (error) {
-      setProblem(error instanceof Error ? error.message : 'Could not take the photo.');
-    } finally {
-      setSnapping(false);
-    }
+  const takePhoto = async () => {
+    const inside = await measure(frame.current);
+    const photo = await camera.current!.takePictureAsync({ quality: 0.8, shutterSound: false });
+    const crop = cropToFrame(photo, view.current, inside);
+    const context = ImageManipulator.manipulate(photo.uri);
+    if (crop) context.crop(crop);
+    const width = crop ? CROPPED_WIDTH : PHOTO_WIDTH;
+    if ((crop?.width ?? photo.width) > width) context.resize({ width });
+    const image = await (
+      await context.renderAsync()
+    ).saveAsync({ base64: true, compress: 0.7, format: SaveFormat.JPEG });
+    return image.base64 ?? '';
   };
 
-  const read = useCallback(async ({ id, image, barcode: code }: Read) => {
+  /** Photographs and reads the label in the frame. `asked` is true when the shopper tapped. */
+  const scan = async (asked: boolean) => {
+    if (busy || !camera.current) return;
     const { signal } = closing.current;
+    const code = currentBarcode();
+    setBusy(true);
+    setProblem('');
+    if (asked) empty.current = 0;
+    sent.current = [...sent.current.slice(-20), Date.now()];
+    if (steady.current) steady.current = { ...steady.current, moved: false };
     try {
+      const image = await takePhoto();
+      if (signal.aborted) return;
       const { products, unclearSaving } = await analyzeImage(image, signal);
       if (signal.aborted) return;
-      if (!products.length) throw new Error('No price found. Move closer and snap it again.');
+      if (!products.length) {
+        empty.current += 1;
+        setMessage('No price found. Move closer to one label.');
+        return;
+      }
+      empty.current = 0;
+      const recent = handled.current.filter(({ at }) => Date.now() - at < SAME_LABEL_MS);
+      const fresh = products.filter(
+        (product) => asked || !recent.some((other) => sameLabel(other, product)),
+      );
+      if (!fresh.length) {
+        setMessage(`You already checked ${products[0].name}. Move to the next label.`);
+        return;
+      }
+      setMessage('');
+      setKnown(null);
       const note = unclearSaving
-        ? 'There is a saving in this photo, but more than one label. Type the card price, or snap that label on its own.'
+        ? 'There is a saving in this photo, but more than one label. Type the card price, or scan that label on its own.'
         : undefined;
-      setReads((all) => all.filter((other) => other.id !== id));
-      setDrafts((all) => [
-        ...all,
-        ...products.map((product) => ({
-          id: nextId.current++,
+      for (const product of fresh) {
+        addDraft({
           name: product.name,
           price: product.price.toFixed(2),
           cardPrice: product.cardPrice?.toFixed(2) ?? '',
           // With several labels in the photo it isn't clear whose barcode it was.
           barcode: products.length === 1 ? code : undefined,
           note,
-        })),
-      ]);
-    } catch (reason) {
+          seen: product,
+        });
+      }
+    } catch (error) {
       if (signal.aborted) return;
-      const error = reason instanceof Error ? reason.message : 'Could not read the label.';
-      setReads((all) =>
-        all.map((other) => (other.id === id ? { ...other, status: 'failed', error } : other)),
-      );
+      setProblem(error instanceof Error ? error.message : 'Could not read the label.');
+    } finally {
+      if (!signal.aborted) setBusy(false);
     }
-  }, []);
+  };
 
-  // Starts the next waiting photo whenever fewer than two are being read.
+  /** Scans by itself once the phone is held still on a label it hasn't photographed yet. */
+  const look = () => {
+    const now = Date.now();
+    const since = now - (sent.current.at(-1) ?? 0);
+    if (AppState.currentState !== 'active' || since < 1000) return;
+    if (waitFor(sent.current, now)) {
+      setMessage('That was a lot of scans. It carries on by itself in a few seconds.');
+      return;
+    }
+    const waited = since >= LOOK_AGAIN_MS;
+    const motion = steady.current;
+    const again = waited && empty.current > 0 && empty.current < MAX_EMPTY;
+    const settled = motion
+      ? isSettled(motion, now) || (again && isSettled({ ...motion, moved: true }, now))
+      : waited && empty.current < MAX_EMPTY;
+    if (settled) scan(false);
+  };
+  const lookNow = useRef(look);
   useEffect(() => {
-    const next = reads.find((item) => item.status === 'waiting');
-    if (!next || reads.filter((item) => item.status === 'reading').length >= MAX_READING) return;
-    setReads((all) =>
-      all.map((item) => (item.id === next.id ? { ...item, status: 'reading' } : item)),
-    );
-    read(next);
-  }, [reads, read]);
+    lookNow.current = look;
+  });
+  // After an error it waits for a tap, so a broken connection isn't tried over and over.
+  const scanning =
+    ready && !busy && !typing && !drafts.length && !problem && !app.calculating;
+  useEffect(() => {
+    if (!scanning) return;
+    const timer = setInterval(() => lookNow.current(), TICK_MS);
+    return () => clearInterval(timer);
+  }, [scanning]);
 
   const onBarcode = ({ data }: BarcodeScanningResult) => {
     const isNew = !freshBarcodes().includes(data);
@@ -181,17 +225,15 @@ export function ScannerScreen() {
   };
 
   const overBudget = !!app.budget && budgetState(app.total, app.budget).level === 'over';
-  const pending = reads.filter((item) => item.status !== 'failed').length;
-  const failed = reads.find((item) => item.status === 'failed');
   const draft = drafts[0];
-  const unfinished = drafts.length + reads.length;
+  const unfinished = drafts.length;
 
   const close = useCallback(() => {
     if (!unfinished) {
       app.setPage(null);
       return;
     }
-    Alert.alert('Close the scanner?', 'Some labels have not been added to your basket yet.', [
+    Alert.alert('Close the scanner?', 'The product you are checking is not in your basket yet.', [
       { text: 'Keep scanning', style: 'cancel' },
       { text: 'Close', style: 'destructive', onPress: () => app.setPage(null) },
     ]);
@@ -207,15 +249,17 @@ export function ScannerScreen() {
 
   const change = (id: number, next: Partial<Draft>) =>
     setDrafts((all) => all.map((other) => (other.id === id ? { ...other, ...next } : other)));
-  const dismiss = (id: number) => setDrafts((all) => all.filter((other) => other.id !== id));
-  const dropRead = (id: number) => setReads((all) => all.filter((other) => other.id !== id));
+  const dismiss = (item: Draft) => {
+    if (item.seen) handled.current = [...handled.current.slice(-9), { ...item.seen, at: Date.now() }];
+    setDrafts((all) => all.filter((other) => other.id !== item.id));
+  };
 
   const add = (item: Draft, price: number, cardPrice: number | null) => {
     const name = item.name.trim();
     app.addProduct(name, price, cardPrice);
     if (item.barcode) app.rememberProduct(item.barcode, name, price, cardPrice);
-    dismiss(item.id);
-    setMessage(`Added ${name}`);
+    dismiss(item);
+    setMessage(`Added ${name}. Move to the next label.`);
   };
 
   if (!permission?.granted) {
@@ -272,7 +316,7 @@ export function ScannerScreen() {
       </View>
 
       <View style={[styles.panel, { paddingBottom: insets.bottom + 14 }]}>
-        {known && !draft && (
+        {known && !draft && !busy && (
           <View style={styles.notice}>
             <Text style={{ flex: 1, fontSize: 13, color: colors.ink }}>
               <Text style={{ fontWeight: '800' }}>{known.name}</Text>
@@ -286,30 +330,13 @@ export function ScannerScreen() {
                   price: known.price.toFixed(2),
                   cardPrice: known.cardPrice?.toFixed(2) ?? '',
                   barcode: known.code,
+                  seen: known,
                   note: 'This is the last price you added. Check that the label still says the same.',
                 });
                 setKnown(null);
               }}
               style={{ minHeight: 44 }}
             />
-          </View>
-        )}
-        {failed && (
-          <View style={styles.notice}>
-            <Text accessibilityLiveRegion="polite" style={{ flex: 1, fontSize: 13, color: colors.red }}>
-              {failed.error}
-            </Text>
-            <Button
-              variant="text"
-              label="Try again"
-              onPress={() =>
-                setReads((all) =>
-                  all.map((item) => (item.id === failed.id ? { ...item, status: 'waiting' } : item)),
-                )
-              }
-              style={styles.small}
-            />
-            <IconButton icon="close" label="Dismiss" color={colors.muted} onPress={() => dropRead(failed.id)} />
           </View>
         )}
         {draft && (
@@ -319,41 +346,37 @@ export function ScannerScreen() {
             more={drafts.length - 1}
             last={draft.barcode ? app.knownProduct(draft.barcode) : null}
             onChange={(next) => change(draft.id, next)}
-            onSkip={() => dismiss(draft.id)}
+            onSkip={() => dismiss(draft)}
             onAdd={(price, cardPrice) => add(draft, price, cardPrice)}
           />
         )}
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 24 }}>
-          {pending > 0 && <ActivityIndicator size="small" color={colors.green} />}
-          <Text
-            accessibilityLiveRegion="polite"
-            style={{ flex: 1, fontSize: 14, color: problem ? colors.red : colors.ink }}
-          >
-            {problem ||
-              (pending
-                ? `Reading ${pending} ${pending === 1 ? 'label' : 'labels'}. You can snap the next one.`
-                : message || 'Fit one price label in the frame and snap it.')}
-          </Text>
-        </View>
-        {/* The keyboard squeezes the frame, so a photo taken now would cut the label off. */}
         {typing && <Button variant="outlined" label="Done typing" onPress={Keyboard.dismiss} />}
-        <View style={{ flexDirection: 'row', gap: 10, display: typing ? 'none' : 'flex' }}>
-          <Button
-            variant="outlined"
-            icon="edit"
-            label="Type"
-            onPress={() => addDraft({ name: '', price: '', cardPrice: '', barcode: currentBarcode() })}
-            disabled={draft?.name === '' && draft.price === ''}
-          />
-          <Button
-            icon="photo-camera"
-            label="Snap label"
-            busy={snapping}
-            disabled={!ready || reads.length >= MAX_PENDING}
-            onPress={snap}
-            style={{ flex: 1 }}
-          />
-        </View>
+        {!draft && (
+          <>
+            <Text
+              accessibilityLiveRegion="polite"
+              style={{ minHeight: 20, fontSize: 14, color: problem ? colors.red : colors.ink }}
+            >
+              {problem || (busy ? 'Reading the label.' : message) || 'Fit one price label in the frame and hold still.'}
+            </Text>
+            {problem ? (
+              <Button icon="refresh" label="Try again" onPress={() => scan(true)} />
+            ) : (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Scanning product"
+                accessibilityHint="Scans by itself. Tap to scan now."
+                accessibilityState={{ busy }}
+                disabled={!ready || busy}
+                onPress={() => scan(true)}
+                style={styles.scanning}
+              >
+                <ActivityIndicator size="small" color={colors.white} />
+                <Text style={styles.scanningText}>Scanning product</Text>
+              </Pressable>
+            )}
+          </>
+        )}
       </View>
     </KeyboardAvoidingView>
   );
@@ -519,7 +542,16 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     backgroundColor: colors.field,
   },
-  small: { minHeight: 44, paddingHorizontal: 8 },
+  scanning: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    minHeight: 50,
+    borderRadius: 16,
+    backgroundColor: colors.green,
+  },
+  scanningText: { fontSize: 16, fontWeight: '700', color: colors.white },
   input: {
     minHeight: 46,
     paddingHorizontal: 12,

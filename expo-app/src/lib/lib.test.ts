@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { code128Bars } from './barcode.ts';
 import { addToBasket, basketTotal, parsePrice, setQuantity } from './basket.ts';
 import { labelPrice } from './cardDeal.ts';
+import { feel, isSettled, sameLabel, waitFor, type Steady } from './autoscan.ts';
 import { budgetState, tillDifference } from './budget.ts';
 import { answerText, EMPTY_CALC, insertNumber, press, type CalcKey } from './calculator.ts';
 import { cropToFrame } from './crop.ts';
@@ -245,4 +246,32 @@ test('the calculator works out sums the way a phone does', () => {
   assert.equal(answer('1 . . 5'), '1.5');
   assert.equal(answer('5 − 8 = + ⌫ ⌫'), '0');
   assert.equal(answerText(insertNumber(run('5 0 0 −'), 124.97)), '375.03');
+});
+
+test('the scanner waits until the phone is moved to a label and held still', () => {
+  let steady: Steady | null = null;
+  let time = 0;
+  const hold = (ms: number, shake: number) => {
+    for (const end = time + ms; time < end; time += 150) {
+      steady = feel(steady, { x: 0, y: (time / 150) % 2 ? shake : -shake, z: -1 }, time);
+    }
+    return isSettled(steady!, time);
+  };
+  assert.equal(hold(300, 0.01), false);
+  assert.equal(hold(900, 0.01), true);
+  steady = { ...steady!, moved: false }; // a photo was taken
+  assert.equal(hold(3000, 0.01), false);
+  assert.equal(hold(600, 0.2), false);
+  assert.equal(hold(1500, 0.01), true);
+});
+
+test('automatic scans stay within the server limit and skip a repeated label', () => {
+  assert.equal(waitFor([], 0), 0);
+  const sent = Array.from({ length: 9 }, (_, i) => i * 1000);
+  assert.equal(waitFor(sent, 10_000), 50_000);
+  assert.equal(waitFor(sent, 60_000), 0);
+  const veg = { name: 'FRZ VEG S/FRY FRENCH MCAIN HRVSTM 250G PACK', price: 21.99 };
+  assert.equal(sameLabel(veg, { name: 'Frz Veg S/Fry French McCain Hrvstm 250g Pack', price: 21.99 }), true);
+  assert.equal(sameLabel(veg, { ...veg, price: 24.99 }), false);
+  assert.equal(sameLabel(veg, { name: 'DRINK STRAWBERRY TROPIKA 450G', price: 21.99 }), false);
 });

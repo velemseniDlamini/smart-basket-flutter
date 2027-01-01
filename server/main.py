@@ -27,6 +27,20 @@ AZURE_CONTENT_UNDERSTANDING_API_VERSION = "2026-06-01-preview"
 AZURE_CONTENT_UNDERSTANDING_ANALYZER = "prebuilt-read"
 
 
+class ProviderError(RuntimeError):
+    """A reader failed. `reason` is short and safe to show to the caller."""
+
+    def __init__(self, message, reason):
+        super().__init__(message)
+        self.reason = reason
+
+
+class AllProvidersFailed(RuntimeError):
+    def __init__(self, failures):
+        super().__init__("; ".join("{}: {}".format(f["provider"], f["reason"]) for f in failures))
+        self.failures = failures
+
+
 class RequestRateLimiter:
     def __init__(self, limit=RATE_LIMIT_REQUESTS, window=RATE_LIMIT_WINDOW_SECONDS):
         self.limit = limit
@@ -147,8 +161,13 @@ def analyze_image(image_bytes, mime_type, api_key):
     try:
         with urlopen(request, timeout=45) as response:
             gemini_response = json.loads(response.read().decode("utf-8"))
-    except (HTTPError, URLError, TimeoutError) as error:
-        raise RuntimeError("Gemini request failed") from error
+    except HTTPError as error:
+        raise ProviderError(
+            "Gemini request failed: " + http_error_detail(error),
+            "HTTP {}".format(error.code),
+        ) from error
+    except (URLError, TimeoutError) as error:
+        raise ProviderError("Gemini request failed: {}".format(error), "could not connect") from error
 
     parts = gemini_response["candidates"][0]["content"]["parts"]
     result = json.loads(parts[0]["text"])
@@ -205,15 +224,25 @@ def extract_azure_text(response):
     return "\n".join(lines)
 
 
+# Words on a ticket that sit beside an amount the shopper does not pay, such as
+# a saving, an old price or a price per kilogram.
+NOT_PAYABLE = re.compile(
+    r"\b(save|saving|savings|was|normal price|per|subtotal|total|vat)\b", re.IGNORECASE
+)
+
+
 def azure_products_from_text(recognized_text):
     lines = [line.strip() for line in recognized_text.splitlines() if line.strip()]
     products = []
     price_pattern = re.compile(
-        r"(?:R\s*)?(\d{1,3}(?:[,\s]\d{3})*(?:[.,]\d{2}))",
+        r"(?:\bR\s*)?(?<![\d.,])(\d{1,3}(?:[,\s]\d{3})*(?:[.,]\d{2}))(?!\d)",
         re.IGNORECASE,
     )
     previous_name = ""
     for line in lines:
+        line = line.lstrip("#* ").strip()
+        if NOT_PAYABLE.search(line):
+            continue
         match = price_pattern.search(line)
         if not match:
             previous_name = line
@@ -225,7 +254,9 @@ def azure_products_from_text(recognized_text):
             price = float(amount)
         except ValueError:
             continue
-        name = re.sub(price_pattern, "", line).replace("R", "").strip(" -|:")
+        name = price_pattern.sub("", line).strip(" -|:")
+        if name.lower() in {"now", "only", "price"}:
+            name = ""
         if not name:
             name = previous_name
         if name:
@@ -282,8 +313,10 @@ def analyze_azure_content_understanding(
         )
         result = poller.result()
     except (AzureError, OSError, TypeError, ValueError) as error:
-        raise RuntimeError(
-            "Azure Content Understanding request failed: {}".format(error)
+        status = getattr(error, "status_code", None)
+        raise ProviderError(
+            "Azure Content Understanding request failed: {}".format(error),
+            "HTTP {}".format(status) if status else "sign-in or connection failed",
         ) from error
 
     recognized_text = extract_azure_content_understanding_text(result)
@@ -312,8 +345,9 @@ def analyze_azure_vision(image_bytes, mime_type, endpoint, api_key):
             result = json.loads(response.read().decode("utf-8")) if status != 202 else None
             operation_url = response.headers.get("Operation-Location")
     except HTTPError as error:
-        raise RuntimeError(
-            "Azure Vision request failed: " + http_error_detail(error)
+        raise ProviderError(
+            "Azure Vision request failed: " + http_error_detail(error),
+            "HTTP {}".format(error.code),
         ) from error
     except (URLError, TimeoutError) as error:
         raise RuntimeError("Azure Vision request failed") from error
@@ -352,44 +386,68 @@ def analyze_azure_vision(image_bytes, mime_type, endpoint, api_key):
     }
 
 
-def analyze_configured_image(image_bytes, mime_type):
-    content_understanding_enabled = (
-        os.environ.get("AZURE_CONTENT_UNDERSTANDING_ENABLED", "").lower()
-        == "true"
-        or bool(os.environ.get("AZURE_CONTENT_UNDERSTANDING_KEY"))
-    )
-    content_understanding_error = None
-    if content_understanding_enabled:
-        try:
-            return analyze_azure_content_understanding(
-                image_bytes,
+def configured_providers():
+    """Readers that have settings, in the order they are tried."""
+    env = os.environ.get
+    providers = []
+    if (
+        env("AZURE_CONTENT_UNDERSTANDING_ENABLED", "").lower() == "true"
+        or env("AZURE_CONTENT_UNDERSTANDING_KEY")
+    ):
+        providers.append((
+            "Azure Content Understanding",
+            lambda image, mime_type: analyze_azure_content_understanding(
+                image,
                 mime_type,
-                os.environ.get(
+                env(
                     "AZURE_CONTENT_UNDERSTANDING_ENDPOINT",
                     DEFAULT_AZURE_CONTENT_UNDERSTANDING_ENDPOINT,
                 ),
-                os.environ.get("AZURE_CONTENT_UNDERSTANDING_KEY", ""),
-                os.environ.get(
+                env("AZURE_CONTENT_UNDERSTANDING_KEY", ""),
+                env(
                     "AZURE_CONTENT_UNDERSTANDING_ANALYZER",
                     AZURE_CONTENT_UNDERSTANDING_ANALYZER,
                 ),
+            ),
+        ))
+    if env("AZURE_VISION_ENDPOINT") and env("AZURE_VISION_KEY"):
+        providers.append((
+            "Azure AI Vision",
+            lambda image, mime_type: analyze_azure_vision(
+                image, mime_type, env("AZURE_VISION_ENDPOINT"), env("AZURE_VISION_KEY")
+            ),
+        ))
+    if env("GEMINI_API_KEY"):
+        providers.append((
+            "Gemini",
+            lambda image, mime_type: analyze_image(image, mime_type, env("GEMINI_API_KEY")),
+        ))
+    return providers
+
+
+def analyze_configured_image(image_bytes, mime_type):
+    """Tries each reader until one finds a product.
+
+    Plain OCR often returns shelf prices without a decimal point ("2499"), so a
+    reader that works but finds no product also hands over to the next one.
+    """
+    failures = []
+    without_products = None
+    for name, analyze in configured_providers():
+        try:
+            result = analyze(image_bytes, mime_type)
+        except (RuntimeError, LookupError, TypeError, ValueError, OSError) as error:
+            print("{} error: {}".format(name, error), flush=True)
+            failures.append(
+                {"provider": name, "reason": getattr(error, "reason", "unexpected response")}
             )
-        except RuntimeError as error:
-            content_understanding_error = error
-
-    azure_endpoint = os.environ.get("AZURE_VISION_ENDPOINT")
-    azure_key = os.environ.get("AZURE_VISION_KEY")
-    if azure_endpoint and azure_key:
-        return analyze_azure_vision(
-            image_bytes, mime_type, azure_endpoint, azure_key
-        )
-
-    gemini_key = os.environ.get("GEMINI_API_KEY")
-    if gemini_key:
-        return analyze_image(image_bytes, mime_type, gemini_key)
-    if content_understanding_error:
-        raise content_understanding_error
-    raise RuntimeError("No image analysis provider is configured")
+            continue
+        if result["products"]:
+            return result
+        without_products = without_products or result
+    if without_products:
+        return without_products
+    raise AllProvidersFailed(failures)
 
 
 class GeminiProxyHandler(BaseHTTPRequestHandler):
@@ -446,27 +504,20 @@ class GeminiProxyHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": str(error)})
             return
 
-        content_understanding_enabled = (
-            os.environ.get("AZURE_CONTENT_UNDERSTANDING_ENABLED", "").lower()
-            == "true"
-            or bool(os.environ.get("AZURE_CONTENT_UNDERSTANDING_KEY"))
-        )
-        azure_endpoint = os.environ.get("AZURE_VISION_ENDPOINT")
-        azure_key = os.environ.get("AZURE_VISION_KEY")
-        gemini_key = os.environ.get("GEMINI_API_KEY")
-        if not (
-            content_understanding_enabled
-            or (azure_endpoint and azure_key)
-            or gemini_key
-        ):
+        if not configured_providers():
             self._send_json(503, {"error": "No image analysis server key is configured"})
             return
 
         try:
             result = analyze_configured_image(image_bytes, mime_type)
-        except (RuntimeError, KeyError, IndexError, json.JSONDecodeError) as error:
-            print("Image analysis provider error: {}".format(error), flush=True)
-            self._send_json(502, {"error": "Image analysis provider could not analyze this image"})
+        except AllProvidersFailed as error:
+            self._send_json(
+                502,
+                {
+                    "error": "Image analysis provider could not analyze this image",
+                    "failures": error.failures,
+                },
+            )
             return
         self._send_json(200, result)
 

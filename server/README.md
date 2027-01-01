@@ -36,7 +36,9 @@ AZURE_VISION_KEY="YOUR-AZURE-VISION-KEY" \
 ```
 
 When Azure Content Understanding is enabled, it is used first. Azure AI Vision
-is used next, then Gemini. The Azure
+is used next, then Gemini. If a reader fails, or finds no product with a price,
+the next configured one is tried. When all of them fail, the 502 response lists a
+short reason for each under `failures`. The Azure
 Foundry project URL and Azure OpenAI `/openai/v1` URL are project/model
 endpoints, not necessarily OCR endpoints; use the Azure AI Vision/Cognitive
 Services resource endpoint for `AZURE_VISION_ENDPOINT`. Azure credentials

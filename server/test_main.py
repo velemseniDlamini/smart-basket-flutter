@@ -4,6 +4,7 @@ import json
 import unittest
 from unittest.mock import patch
 
+import main
 from main import (
     RequestRateLimiter,
     analyze_image,
@@ -72,6 +73,59 @@ class ParseImageRequestTests(unittest.TestCase):
             parse_image_request({"image_base64": "", "mime_type": "image/jpeg"})
 
 
+class TicketTextTests(unittest.TestCase):
+    def names(self, text):
+        return [(p["name"], p["price"]) for p in main.azure_products_from_text(text)]
+
+    def test_keeps_the_letter_r_in_names(self):
+        self.assertEqual(self.names("BREAD R18.99"), [("BREAD", 18.99)])
+        self.assertEqual(self.names("# RICE 2KG\nR 39,99"), [("RICE 2KG", 39.99)])
+
+    def test_ignores_amounts_the_shopper_does_not_pay(self):
+        text = "CLOVER MILK 2L\nWAS R39.99\nNOW R34.99\nSAVE R5.00\nR17.50 per litre"
+        self.assertEqual(self.names(text), [("CLOVER MILK 2L", 34.99)])
+
+
+@patch.dict("os.environ", {
+    "AZURE_CONTENT_UNDERSTANDING_ENABLED": "true",
+    "AZURE_VISION_ENDPOINT": "https://vision.example",
+    "AZURE_VISION_KEY": "key",
+    "GEMINI_API_KEY": "key",
+}, clear=True)
+@patch("main.analyze_image")
+@patch("main.analyze_azure_vision")
+@patch("main.analyze_azure_content_understanding")
+class ProviderFallbackTests(unittest.TestCase):
+    found = {"products": [{"name": "Milk", "price": 1.0}], "recognized_text": ""}
+    empty = {"products": [], "recognized_text": "2499"}
+
+    def test_every_failure_falls_through_to_the_next_reader(self, content, vision, gemini):
+        content.side_effect = main.ProviderError("x", "HTTP 401")
+        vision.side_effect = RuntimeError("x")
+        gemini.return_value = self.found
+        self.assertEqual(main.analyze_configured_image(b"x", "image/jpeg"), self.found)
+
+    def test_a_reader_without_products_falls_through(self, content, vision, gemini):
+        content.return_value = self.empty
+        vision.side_effect = RuntimeError("x")
+        gemini.return_value = self.found
+        self.assertEqual(main.analyze_configured_image(b"x", "image/jpeg"), self.found)
+        gemini.side_effect = KeyError("candidates")
+        self.assertEqual(main.analyze_configured_image(b"x", "image/jpeg"), self.empty)
+
+    def test_reports_why_each_reader_failed(self, content, vision, gemini):
+        content.side_effect = main.ProviderError("secret detail", "HTTP 401")
+        vision.side_effect = RuntimeError("secret detail")
+        gemini.side_effect = main.ProviderError("secret detail", "HTTP 429")
+        with self.assertRaises(main.AllProvidersFailed) as raised:
+            main.analyze_configured_image(b"x", "image/jpeg")
+        self.assertEqual(
+            [f["reason"] for f in raised.exception.failures],
+            ["HTTP 401", "unexpected response", "HTTP 429"],
+        )
+        self.assertNotIn("secret", str(raised.exception))
+
+
 class ProxyProtectionTests(unittest.TestCase):
     @patch.dict("os.environ", {"ALLOWED_ORIGINS": "https://shop.example"})
     def test_allows_configured_origin_and_non_browser_request(self):
@@ -135,6 +189,8 @@ class AnalyzeImageTests(unittest.TestCase):
         self.assertIn("Shoprite shelf-label recognition", prompt)
         self.assertIn("unrelated promotional sign", prompt)
         self.assertIn("SPAR labels", prompt)
+        config = json.loads(request.data)["generationConfig"]
+        self.assertEqual(config["thinkingConfig"], {"thinkingLevel": "low"})
 
     @patch("main.urlopen")
     def test_falls_back_to_recognized_text_for_old_model_response(self, urlopen):

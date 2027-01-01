@@ -50,7 +50,7 @@ export function press(calc: Calc, key: CalcKey): Calc {
 
   if (key === 'C') return EMPTY_CALC;
   if (key === '⌫') {
-    if (fixed || isOperator(last) || last.length === 1) {
+    if (fixed || isOperator(last) || /^-?.$/.test(last)) {
       return before.length ? { tokens: before, fixed: false } : EMPTY_CALC;
     }
     return { tokens: [...before, last.slice(0, -1)], fixed: false };

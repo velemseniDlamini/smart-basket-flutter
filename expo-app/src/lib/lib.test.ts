@@ -243,5 +243,6 @@ test('the calculator works out sums the way a phone does', () => {
   assert.equal(answer('5 + 3 = 7'), '7');
   assert.equal(answer('1 2 ⌫ ⌫ ⌫'), '0');
   assert.equal(answer('1 . . 5'), '1.5');
+  assert.equal(answer('5 − 8 = + ⌫ ⌫'), '0');
   assert.equal(answerText(insertNumber(run('5 0 0 −'), 124.97)), '375.03');
 });

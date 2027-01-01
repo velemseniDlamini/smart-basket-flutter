@@ -2,32 +2,32 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Calculator } from './src/components/Calculator.tsx';
 import { Icon, type IconName } from './src/components/ui.tsx';
 import { AuthScreen } from './src/screens/AuthScreen.tsx';
 import { BasketScreen } from './src/screens/BasketScreen.tsx';
 import { CardsScreen } from './src/screens/CardsScreen.tsx';
 import { HomeScreen } from './src/screens/HomeScreen.tsx';
 import { InsightsScreen } from './src/screens/InsightsScreen.tsx';
+import { ListScreen } from './src/screens/ListScreen.tsx';
 import { LocationScreen } from './src/screens/LocationScreen.tsx';
-import { ProductsScreen } from './src/screens/ProductsScreen.tsx';
+import { PrivacyScreen } from './src/screens/PrivacyScreen.tsx';
 import { ProfileScreen } from './src/screens/ProfileScreen.tsx';
 import { ReceiptScreen } from './src/screens/ReceiptScreen.tsx';
 import { ScannerScreen } from './src/screens/ScannerScreen.tsx';
-import { WebScreen } from './src/screens/WebScreen.tsx';
-import { LiveCatalogHost } from './src/services/liveCatalog.tsx';
 import { AppProvider, useApp, type Page, type Tab } from './src/state.tsx';
 import { colors } from './src/theme.ts';
 
 const tabs: { id: Tab; label: string; icon: IconName }[] = [
   { id: 'home', label: 'Home', icon: 'home' },
-  { id: 'products', label: 'Products', icon: 'grid-view' },
+  { id: 'list', label: 'List', icon: 'checklist' },
   { id: 'basket', label: 'Basket', icon: 'shopping-basket' },
   { id: 'profile', label: 'Profile', icon: 'person' },
 ];
 
 const screens: Record<Tab, () => React.ReactNode> = {
   home: HomeScreen,
-  products: ProductsScreen,
+  list: ListScreen,
   basket: BasketScreen,
   profile: ProfileScreen,
 };
@@ -56,10 +56,10 @@ function PageView({ page }: { page: Page }) {
       return <CardsScreen />;
     case 'scanner':
       return <ScannerScreen />;
-    case 'web':
-      return <WebScreen url={page.url} title={page.title} />;
     case 'insights':
       return <InsightsScreen />;
+    case 'privacy':
+      return <PrivacyScreen />;
     case 'receipt':
       return <ReceiptScreen receipt={page.receipt} fromHistory={page.fromHistory} />;
   }
@@ -85,7 +85,6 @@ function Shell() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <StatusBar style={darkTop ? 'light' : 'dark'} />
-      <LiveCatalogHost />
       <View style={{ flex: 1, backgroundColor: colors.background }}>
         <Screen />
       </View>
@@ -127,6 +126,7 @@ function Shell() {
           <PageView page={page} />
         </View>
       )}
+      <Calculator />
     </View>
   );
 }

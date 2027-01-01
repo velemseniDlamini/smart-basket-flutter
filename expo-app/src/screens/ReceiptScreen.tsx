@@ -5,14 +5,13 @@ import { useEffect, useState } from 'react';
 import { Alert, BackHandler, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
-import { StoreLogo } from '../components/StoreLogo.tsx';
+import { TillCheck } from '../components/TillCheck.tsx';
 import { Button, Header, Icon } from '../components/ui.tsx';
 import { formatZar } from '../lib/basket.ts';
 import {
   formatDate,
   cardSavings,
   receiptHtml,
-  receiptStore,
   SLIP_NOTICE,
   slipFileName,
   type Receipt,
@@ -29,12 +28,12 @@ async function saveSlip(receipt: Receipt) {
 }
 
 export function ReceiptScreen({ receipt, fromHistory }: { receipt: Receipt; fromHistory?: boolean }) {
-  const { closePage } = useApp();
+  const { closePage, deleteReceipt } = useApp();
+  const [deleting, setDeleting] = useState(false);
   const insets = useSafeAreaInsets();
   const [viewing, setViewing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [printing, setPrinting] = useState(false);
-  const store = receiptStore(receipt);
   const { saved, missed } = cardSavings(receipt.items);
   const count = receipt.items.reduce((sum, item) => sum + item.quantity, 0);
 
@@ -72,6 +71,22 @@ export function ReceiptScreen({ receipt, fromHistory }: { receipt: Receipt; from
     }
   };
 
+  const remove = async () => {
+    setDeleting(true);
+    try {
+      await deleteReceipt(receipt.id);
+      closePage();
+    } catch (error) {
+      Alert.alert('Could not delete receipt', error instanceof Error ? error.message : 'Please try again.');
+      setDeleting(false);
+    }
+  };
+  const confirmRemove = () =>
+    Alert.alert('Delete this receipt?', 'It is also removed from your spending history.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: remove },
+    ]);
+
   return (
     <View style={{ flex: 1 }}>
       <Header
@@ -86,9 +101,13 @@ export function ReceiptScreen({ receipt, fromHistory }: { receipt: Receipt; from
           style={{ flex: 1, backgroundColor: colors.white }}
         />
       ) : (
-        <ScrollView contentContainerStyle={{ padding: 20 }}>
+        <ScrollView
+          contentContainerStyle={{ padding: 20 }}
+          automaticallyAdjustKeyboardInsets
+          keyboardShouldPersistTaps="handled"
+        >
           <View style={styles.card}>
-            {store ? <StoreLogo id={store.id} /> : <Icon name="receipt-long" size={50} color={colors.green} />}
+            <Icon name="receipt-long" size={50} color={colors.green} />
             <Text style={styles.title}>
               {fromHistory ? `${receipt.store_name} slip` : `Your ${receipt.store_name} slip is ready`}
             </Text>
@@ -109,6 +128,7 @@ export function ReceiptScreen({ receipt, fromHistory }: { receipt: Receipt; from
             )}
             <Text style={styles.notice}>{SLIP_NOTICE}</Text>
           </View>
+          <TillCheck receipt={receipt} />
           <Button
             variant="text"
             icon="print"
@@ -117,6 +137,14 @@ export function ReceiptScreen({ receipt, fromHistory }: { receipt: Receipt; from
             disabled={saving}
             onPress={print}
             style={{ marginTop: 12 }}
+          />
+          <Button
+            variant="text"
+            icon="delete-outline"
+            label="Delete receipt"
+            color={colors.red}
+            busy={deleting}
+            onPress={confirmRemove}
           />
         </ScrollView>
       )}

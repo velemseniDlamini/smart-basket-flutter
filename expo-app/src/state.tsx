@@ -16,27 +16,57 @@ import {
   unitPrice,
   type BasketItem,
 } from './lib/basket.ts';
-import { storeById, type SavingsCard, type Store, type StoreId } from './lib/data.ts';
+import { acceptsCard, addShop, stores as builtIn, type SavingsCard, type Store } from './lib/data.ts';
+import { addToList, type ListItem } from './lib/list.ts';
+import { productKey, remember, type KnownProducts } from './lib/known.ts';
 import type { Receipt } from './lib/receipt.ts';
 import { locate, type LocationState } from './services/location.ts';
 import { supabase } from './services/supabase.ts';
 
-export type Tab = 'home' | 'products' | 'basket' | 'profile';
+export type Tab = 'home' | 'list' | 'basket' | 'profile';
 /** A full-screen page shown above the tabs. */
 export type Page =
   | { type: 'cards' }
   | { type: 'scanner' }
-  | { type: 'web'; url: string; title: string }
   | { type: 'insights' }
+  | { type: 'privacy' }
   | { type: 'receipt'; receipt: Receipt; fromHistory?: boolean };
 
 /** What is kept on this phone for each account. */
-type Saved = { storeId: StoreId | null; basket: BasketItem[]; cards: SavingsCard[] };
-const EMPTY: Saved = { storeId: null, basket: [], cards: [] };
+type Saved = {
+  storeId: string | null;
+  basket: BasketItem[];
+  cards: SavingsCard[];
+  list: ListItem[];
+  /** Products added before, by shop and barcode. */
+  known: KnownProducts;
+  /** Shops the shopper added. */
+  shops: Store[];
+  /** What they want to spend on a trip. */
+  budget: number | null;
+  /** What the till charged, by receipt id. */
+  till: Record<string, number>;
+};
+const EMPTY: Saved = {
+  storeId: null,
+  basket: [],
+  cards: [],
+  list: [],
+  known: {},
+  shops: [],
+  budget: null,
+  till: {},
+};
 /** The history covers this many of the latest receipts. */
 const MAX_RECEIPTS = 500;
 const LOCATION_ASKED = 'location_prompt_done';
 const savedKey = (userId: string) => `saved_${userId}`;
+
+const NOT_SET_UP =
+  'Deleting is not set up on the server yet. Run supabase/schema.sql in the Supabase SQL editor.';
+/** Supabase's own message for a missing function or permission means little to a shopper. */
+const setupHint = ({ code, message }: { code?: string; message: string }) =>
+  code === 'PGRST202' || code === '42501' ? NOT_SET_UP : message;
 
 function useAppValue() {
   const [user, setUser] = useState<User | null>(null);
@@ -48,6 +78,7 @@ function useAppValue() {
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>('home');
   const [category, setCategory] = useState<string | null>(null);
+  const [calculating, setCalculating] = useState(false);
   const [page, setPage] = useState<Page | null>(null);
 
   useEffect(() => {
@@ -112,8 +143,9 @@ function useAppValue() {
     AsyncStorage.setItem(LOCATION_ASKED, 'true').catch(() => {});
   }, []);
 
-  const store: Store | null = saved.storeId ? storeById(saved.storeId) ?? null : null;
-  const hasCard = !!store && saved.cards.some((card) => card.program === store.cardProgram);
+  const stores = [...builtIn, ...saved.shops];
+  const store = stores.find((option) => option.id === saved.storeId) ?? null;
+  const hasCard = !!store && acceptsCard(store, saved.cards);
   const metadataName = user?.user_metadata?.full_name;
   const name =
     (typeof metadataName === 'string' && metadataName.trim()) ||
@@ -140,6 +172,30 @@ function useAppValue() {
     return data as Receipt[];
   }, []);
 
+  const deleteReceipt = useCallback(async (id: string) => {
+    const { data, error } = await supabase
+      .from('shopping_receipts')
+      .delete()
+      .eq('id', id)
+      .select('id');
+    if (error) throw new Error(setupHint(error));
+    if (!data.length) throw new Error(NOT_SET_UP);
+    setSaved((s) => {
+      const { [id]: _removed, ...till } = s.till;
+      return { ...s, till };
+    });
+  }, []);
+
+  /** Deletes the account with its receipts, and what this phone keeps for it. */
+  const deleteAccount = async () => {
+    if (!userId) return;
+    const { error } = await supabase.rpc('delete_my_account');
+    if (error) throw new Error(setupHint(error));
+    // The account is gone, so the server may refuse this; the phone still signs out.
+    await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+    await AsyncStorage.removeItem(savedKey(userId));
+  };
+
   return {
     user,
     name,
@@ -157,6 +213,28 @@ function useAppValue() {
     setPage,
     closePage,
     loadReceipts,
+    deleteReceipt,
+    deleteAccount,
+    stores,
+    addShop: (shopName: string, withCard: boolean) =>
+      setSaved((s) => ({ ...s, shops: addShop(s.shops, shopName, withCard, `shop-${Date.now()}`) })),
+    removeShop: (id: string) =>
+      setSaved((s) => ({ ...s, shops: s.shops.filter((shop) => shop.id !== id) })),
+    setShopCard: (id: string, withCard: boolean) =>
+      setSaved((s) => ({
+        ...s,
+        shops: s.shops.map((shop) => (shop.id === id ? { ...shop, hasCard: withCard } : shop)),
+      })),
+    calculating,
+    setCalculating,
+    budget: saved.budget,
+    setBudget: (budget: number | null) => setSaved((s) => ({ ...s, budget })),
+    till: saved.till,
+    setTill: (receiptId: string, amount: number | null) =>
+      setSaved((s) => {
+        const { [receiptId]: _old, ...till } = s.till;
+        return { ...s, till: amount === null ? till : { ...till, [receiptId]: amount } };
+      }),
     store,
     basket: saved.basket,
     /** The shopper has saved the card that this store accepts. */
@@ -174,6 +252,33 @@ function useAppValue() {
       setSaved((s) => ({ ...s, basket: addToBasket(s.basket, productName, price, cardPrice) })),
     changeQuantity: (index: number, quantity: number) =>
       setSaved((s) => ({ ...s, basket: setQuantity(s.basket, index, quantity) })),
+    /** A product added before with this barcode at this store. */
+    knownProduct: (barcode: string) =>
+      store ? (saved.known[productKey(store.id, barcode)] ?? null) : null,
+    rememberProduct: (barcode: string, name: string, price: number, cardPrice: number | null) =>
+      setSaved((s) =>
+        s.storeId
+          ? {
+              ...s,
+              known: remember(s.known, productKey(s.storeId, barcode), {
+                name,
+                price,
+                cardPrice,
+                seen: new Date().toISOString(),
+              }),
+            }
+          : s,
+      ),
+    list: saved.list,
+    addToList: (itemName: string) => setSaved((s) => ({ ...s, list: addToList(s.list, itemName) })),
+    toggleListItem: (itemName: string) =>
+      setSaved((s) => ({
+        ...s,
+        list: s.list.map((item) => (item.name === itemName ? { ...item, done: !item.done } : item)),
+      })),
+    removeListItem: (itemName: string) =>
+      setSaved((s) => ({ ...s, list: s.list.filter((item) => item.name !== itemName) })),
+    clearDone: () => setSaved((s) => ({ ...s, list: s.list.filter((item) => !item.done) })),
     clearBasket: () => setSaved((s) => ({ ...s, basket: [] })),
     addCard: (card: Omit<SavingsCard, 'id'>) =>
       setSaved((s) => ({ ...s, cards: [...s.cards, { ...card, id: `${Date.now()}` }] })),

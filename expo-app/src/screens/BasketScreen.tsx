@@ -1,9 +1,11 @@
 import { useState } from 'react';
-import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
-import { StoreLogo } from '../components/StoreLogo.tsx';
+import { Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { BudgetBar } from '../components/budget.tsx';
+import { CalculatorButton } from '../components/Calculator.tsx';
+import { AddShopSheet } from '../components/shops.tsx';
 import { Button, Header, Icon, IconButton } from '../components/ui.tsx';
 import { formatZar, lineTotal, unitPrice } from '../lib/basket.ts';
-import { programs, stores } from '../lib/data.ts';
+import { storeCardName, type Store } from '../lib/data.ts';
 import { useApp } from '../state.tsx';
 import { colors } from '../theme.ts';
 
@@ -14,35 +16,52 @@ export function BasketScreen() {
 }
 
 function ChooseStore() {
-  const { name, selectStore } = useApp();
+  const { name, stores, selectStore, removeShop } = useApp();
+  const [adding, setAdding] = useState(false);
+
+  const confirmRemove = (store: Store) =>
+    Alert.alert(`Remove ${store.name}?`, 'Receipts from this shop are kept.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Remove', style: 'destructive', onPress: () => removeShop(store.id) },
+    ]);
+
   return (
     <View style={{ flex: 1 }}>
       <Header title="Choose a store" />
-      <View style={{ flex: 1, padding: 24 }}>
+      <ScrollView contentContainerStyle={{ padding: 24, gap: 12 }}>
         <Text style={{ fontSize: 24, fontWeight: '800', color: colors.ink }}>Hello, {name}!</Text>
-        <Text style={{ marginTop: 8, marginBottom: 28, fontSize: 16, color: colors.muted }}>
+        <Text style={{ marginBottom: 8, fontSize: 16, color: colors.muted }}>
           Where are you shopping today?
         </Text>
-        <View style={{ flexDirection: 'row', gap: 16 }}>
-          {stores.map((store) => (
+        {stores.map((store) => (
+          <View key={store.id} style={styles.storeCard}>
             <Pressable
-              key={store.id}
               accessibilityRole="button"
               accessibilityLabel={store.name}
               onPress={() => selectStore(store)}
-              style={styles.storeCard}
+              style={styles.storeButton}
             >
-              <StoreLogo id={store.id} />
-              <Text style={{ marginTop: 12, fontSize: 16, fontWeight: '700', color: colors.ink }}>
-                {store.name}
-              </Text>
-              <Text style={{ marginTop: 4, fontSize: 12, textAlign: 'center', color: colors.muted }}>
-                {store.description}
-              </Text>
+              <Icon name="storefront" size={34} color={colors.green} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 16, fontWeight: '700', color: colors.ink }}>{store.name}</Text>
+                <Text style={{ marginTop: 2, fontSize: 13, color: colors.muted }}>
+                  {store.cardProgram ? storeCardName(store) : 'Your shop'}
+                </Text>
+              </View>
             </Pressable>
-          ))}
-        </View>
-      </View>
+            {!store.cardProgram && (
+              <IconButton
+                icon="delete-outline"
+                label={`Remove ${store.name}`}
+                color={colors.muted}
+                onPress={() => confirmRemove(store)}
+              />
+            )}
+          </View>
+        ))}
+        <Button variant="outlined" icon="add-business" label="Add a shop" onPress={() => setAdding(true)} />
+      </ScrollView>
+      <AddShopSheet visible={adding} onClose={() => setAdding(false)} />
     </View>
   );
 }
@@ -51,7 +70,7 @@ function Shopping() {
   const app = useApp();
   const [saving, setSaving] = useState(false);
   const store = app.store!;
-  const cardName = programs[store.cardProgram].label;
+  const cardName = storeCardName(store);
   const cardSaving = app.totalWithoutCard - app.totalWithCard;
 
   const leave = () => {
@@ -103,13 +122,15 @@ function Shopping() {
     <View style={{ flex: 1 }}>
       <Header
         title={store.name}
-        subtitle={store.description}
         onBack={leave}
         backLabel="Change store"
         right={
-          app.basket.length > 0 && (
-            <IconButton icon="delete-sweep" label="Clear basket" color={colors.white} onPress={confirmClear} />
-          )
+          <>
+            <CalculatorButton color={colors.white} />
+            {app.basket.length > 0 && (
+              <IconButton icon="delete-sweep" label="Clear basket" color={colors.white} onPress={confirmClear} />
+            )}
+          </>
         }
       />
       <FlatList
@@ -162,20 +183,27 @@ function Shopping() {
         )}
       />
       <View style={styles.footer}>
+        <BudgetBar />
         {cardSaving > 0 && (
           <View style={styles.cardBox}>
             <PriceRow label={`With ${cardName}`} amount={app.totalWithCard} selected={app.hasCard} />
             <PriceRow label="Without a card" amount={app.totalWithoutCard} selected={!app.hasCard} />
             {app.hasCard ? (
-              <Text style={styles.cardNote}>Your card saves you {formatZar(cardSaving)}</Text>
+              <Text style={styles.cardNote}>
+                Your card saves you {formatZar(cardSaving)}
+              </Text>
             ) : (
               <Pressable
                 accessibilityRole="button"
                 hitSlop={8}
-                onPress={() => app.setPage({ type: 'cards' })}
+                onPress={() =>
+                  store.cardProgram ? app.setPage({ type: 'cards' }) : app.setShopCard(store.id, true)
+                }
               >
                 <Text style={[styles.cardNote, { textDecorationLine: 'underline' }]}>
-                  Add your card to save {formatZar(cardSaving)}
+                  {store.cardProgram
+                    ? `Add your card to save ${formatZar(cardSaving)}`
+                    : `I have this shop's card (saves ${formatZar(cardSaving)})`}
                 </Text>
               </Pressable>
             )}
@@ -226,13 +254,13 @@ function PriceRow(props: { label: string; amount: number; selected: boolean }) {
 
 const styles = StyleSheet.create({
   storeCard: {
-    flex: 1,
+    flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 24,
-    paddingHorizontal: 12,
+    paddingRight: 8,
     borderRadius: 18,
     backgroundColor: colors.white,
   },
+  storeButton: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16 },
   item: {
     flexDirection: 'row',
     alignItems: 'center',

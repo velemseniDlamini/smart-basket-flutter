@@ -1,119 +1,221 @@
-import { CameraView, useCameraPermissions } from 'expo-camera';
+import { CameraView, useCameraPermissions, type BarcodeScanningResult, type BarcodeType } from 'expo-camera';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
-  AppState,
+  Alert,
+  BackHandler,
+  Keyboard,
   KeyboardAvoidingView,
   Linking,
   Platform,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { CalculatorButton } from '../components/Calculator.tsx';
 import { Button, IconButton } from '../components/ui.tsx';
 import { formatZar, parsePrice } from '../lib/basket.ts';
+import { budgetState } from '../lib/budget.ts';
+import { cropToFrame, type Rect, type Size } from '../lib/crop.ts';
+import type { KnownProduct } from '../lib/known.ts';
+import { formatDate } from '../lib/receipt.ts';
 import { analyzeImage } from '../services/vision.ts';
 import { useApp } from '../state.tsx';
 import { colors } from '../theme.ts';
 
-const AUTO_SCAN_MS = 7000;
 const PHOTO_WIDTH = 1280;
+const CROPPED_WIDTH = 1024;
+/** The analysis server allows ten reads a minute, so only a few wait at once. */
+const MAX_READING = 2;
+const MAX_PENDING = 6;
+/** A barcode belongs to a photo only if it was in view just before it. */
+const BARCODE_FRESH_MS = 1500;
+const BARCODES: BarcodeType[] = ['ean13', 'ean8', 'upc_a', 'code128'];
 
-/** A product read from a label, waiting for the shopper to check it. */
-type Draft = { id: number; name: string; price: string; cardPrice: string };
+/** A product waiting for the shopper to check it. */
+type Draft = {
+  id: number;
+  name: string;
+  price: string;
+  cardPrice: string;
+  barcode?: string;
+  note?: string;
+};
+/** A photo of a label on its way through the reader. */
+type Read = {
+  id: number;
+  image: string;
+  barcode?: string;
+  status: 'waiting' | 'reading' | 'failed';
+  error?: string;
+};
 
 export function ScannerScreen() {
   const app = useApp();
   const insets = useSafeAreaInsets();
+  const screen = useWindowDimensions();
   const [permission, requestPermission] = useCameraPermissions();
   const camera = useRef<CameraView>(null);
-  const request = useRef<AbortController | null>(null);
-  const handled = useRef(new Set<string>());
+  const frame = useRef<ComponentRef<typeof View>>(null);
+  const view = useRef<Size>(screen);
+  const closing = useRef(new AbortController());
   const nextId = useRef(0);
+  /** When each barcode was last in view. */
+  const barcodes = useRef(new Map<string, number>());
   const [ready, setReady] = useState(false);
-  const [reading, setReading] = useState(false);
-  const [foreground, setForeground] = useState(true);
+  const [snapping, setSnapping] = useState(false);
+  /** The keyboard is open. */
+  const [typing, setTyping] = useState(false);
+  const [reads, setReads] = useState<Read[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [message, setMessage] = useState('');
-  const [failed, setFailed] = useState(false);
+  const [problem, setProblem] = useState('');
+  const [known, setKnown] = useState<(KnownProduct & { code: string }) | null>(null);
 
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', (state) => setForeground(state === 'active'));
+    const controller = new AbortController();
+    closing.current = controller;
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    const shown = Keyboard.addListener('keyboardDidShow', () => setTyping(true));
+    const hidden = Keyboard.addListener('keyboardDidHide', () => setTyping(false));
     return () => {
-      subscription.remove();
-      request.current?.abort();
+      shown.remove();
+      hidden.remove();
     };
   }, []);
 
-  const scan = useCallback(async (manual: boolean) => {
-    if (request.current || !camera.current) return;
-    const controller = new AbortController();
-    request.current = controller;
-    setReading(true);
-    setFailed(false);
+  const freshBarcodes = () =>
+    [...barcodes.current].filter(([, at]) => Date.now() - at < BARCODE_FRESH_MS).map(([code]) => code);
+  /** The barcode in view. With two labels it isn't clear which one is meant. */
+  const currentBarcode = () => {
+    const seen = freshBarcodes();
+    return seen.length === 1 ? seen[0] : undefined;
+  };
+
+  const addDraft = (draft: Omit<Draft, 'id'>) =>
+    setDrafts((all) => [...all, { ...draft, id: nextId.current++ }]);
+
+  /** Takes a photo and queues it, so the shopper can go on to the next label. */
+  const snap = async () => {
+    if (snapping || !camera.current) return;
+    setSnapping(true);
+    setProblem('');
+    setMessage('');
+    const code = currentBarcode();
     try {
+      const inside = await measure(frame.current);
       const photo = await camera.current.takePictureAsync({ quality: 0.8, shutterSound: false });
+      const crop = cropToFrame(photo, view.current, inside);
       const context = ImageManipulator.manipulate(photo.uri);
-      if (photo.width > PHOTO_WIDTH) context.resize({ width: PHOTO_WIDTH });
+      if (crop) context.crop(crop);
+      const width = crop ? CROPPED_WIDTH : PHOTO_WIDTH;
+      if ((crop?.width ?? photo.width) > width) context.resize({ width });
       const image = await (
         await context.renderAsync()
       ).saveAsync({ base64: true, compress: 0.7, format: SaveFormat.JPEG });
-      if (controller.signal.aborted) return;
-      const result = await analyzeImage(image.base64 ?? '', controller.signal);
-      if (controller.signal.aborted) return;
-      // Automatic reads skip labels already added or skipped, so a label left
-      // in view doesn't keep coming back. Tapping the button reads it again.
-      const found = result.products.filter(
-        (product) => manual || !handled.current.has(product.name.toLowerCase()),
-      );
-      setDrafts(
-        found.map((p) => ({
-          id: nextId.current++,
-          name: p.name,
-          price: p.price.toFixed(2),
-          cardPrice: p.cardPrice?.toFixed(2) ?? '',
-        })),
-      );
-      setMessage(
-        found.length
-          ? result.unclearSaving
-            ? 'There is a saving in this photo, but more than one label. Type the card price, or scan that label on its own.'
-            : ''
-          : result.products.length
-            ? 'Already handled. Move to the next label, or tap to read it again.'
-            : 'No price found. Move closer and hold the label steady.',
-      );
+      setReads((all) => [
+        ...all,
+        { id: nextId.current++, image: image.base64 ?? '', barcode: code, status: 'waiting' },
+      ]);
     } catch (error) {
-      if (controller.signal.aborted) return;
-      setFailed(true);
-      setMessage(error instanceof Error ? error.message : 'Could not read the label.');
+      setProblem(error instanceof Error ? error.message : 'Could not take the photo.');
     } finally {
-      request.current = null;
-      if (!controller.signal.aborted) setReading(false);
+      setSnapping(false);
+    }
+  };
+
+  const read = useCallback(async ({ id, image, barcode: code }: Read) => {
+    const { signal } = closing.current;
+    try {
+      const { products, unclearSaving } = await analyzeImage(image, signal);
+      if (signal.aborted) return;
+      if (!products.length) throw new Error('No price found. Move closer and snap it again.');
+      const note = unclearSaving
+        ? 'There is a saving in this photo, but more than one label. Type the card price, or snap that label on its own.'
+        : undefined;
+      setReads((all) => all.filter((other) => other.id !== id));
+      setDrafts((all) => [
+        ...all,
+        ...products.map((product) => ({
+          id: nextId.current++,
+          name: product.name,
+          price: product.price.toFixed(2),
+          cardPrice: product.cardPrice?.toFixed(2) ?? '',
+          // With several labels in the photo it isn't clear whose barcode it was.
+          barcode: products.length === 1 ? code : undefined,
+          note,
+        })),
+      ]);
+    } catch (reason) {
+      if (signal.aborted) return;
+      const error = reason instanceof Error ? reason.message : 'Could not read the label.';
+      setReads((all) =>
+        all.map((other) => (other.id === id ? { ...other, status: 'failed', error } : other)),
+      );
     }
   }, []);
 
-  // Reads on its own while there is nothing to check. A failure stops it until
-  // the shopper taps the button, so a broken connection isn't retried forever.
-  const auto = ready && foreground && !reading && !failed && !drafts.length;
-  const firstRead = useRef(true);
+  // Starts the next waiting photo whenever fewer than two are being read.
   useEffect(() => {
-    if (!auto) return;
-    const timer = setTimeout(() => scan(false), firstRead.current ? 1500 : AUTO_SCAN_MS);
-    firstRead.current = false;
-    return () => clearTimeout(timer);
-  }, [auto, scan]);
+    const next = reads.find((item) => item.status === 'waiting');
+    if (!next || reads.filter((item) => item.status === 'reading').length >= MAX_READING) return;
+    setReads((all) =>
+      all.map((item) => (item.id === next.id ? { ...item, status: 'reading' } : item)),
+    );
+    read(next);
+  }, [reads, read]);
 
-  const close = () => app.setPage(null);
+  const onBarcode = ({ data }: BarcodeScanningResult) => {
+    const isNew = !freshBarcodes().includes(data);
+    barcodes.current.set(data, Date.now());
+    if (!isNew) return;
+    const product = app.knownProduct(data);
+    if (product) setKnown({ ...product, code: data });
+  };
+
+  const overBudget = !!app.budget && budgetState(app.total, app.budget).level === 'over';
+  const pending = reads.filter((item) => item.status !== 'failed').length;
+  const failed = reads.find((item) => item.status === 'failed');
+  const draft = drafts[0];
+  const unfinished = drafts.length + reads.length;
+
+  const close = useCallback(() => {
+    if (!unfinished) {
+      app.setPage(null);
+      return;
+    }
+    Alert.alert('Close the scanner?', 'Some labels have not been added to your basket yet.', [
+      { text: 'Keep scanning', style: 'cancel' },
+      { text: 'Close', style: 'destructive', onPress: () => app.setPage(null) },
+    ]);
+  }, [unfinished, app.setPage]);
+
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      close();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [close]);
+
   const change = (id: number, next: Partial<Draft>) =>
-    setDrafts((all) => all.map((draft) => (draft.id === id ? { ...draft, ...next } : draft)));
-  const dismiss = (draft: Draft, original: string) => {
-    handled.current.add(original.toLowerCase());
-    setDrafts((all) => all.filter((other) => other.id !== draft.id));
+    setDrafts((all) => all.map((other) => (other.id === id ? { ...other, ...next } : other)));
+  const dismiss = (id: number) => setDrafts((all) => all.filter((other) => other.id !== id));
+  const dropRead = (id: number) => setReads((all) => all.filter((other) => other.id !== id));
+
+  const add = (item: Draft, price: number, cardPrice: number | null) => {
+    const name = item.name.trim();
+    app.addProduct(name, price, cardPrice);
+    if (item.barcode) app.rememberProduct(item.barcode, name, price, cardPrice);
+    dismiss(item.id);
+    setMessage(`Added ${name}`);
   };
 
   if (!permission?.granted) {
@@ -149,96 +251,159 @@ export function ScannerScreen() {
         style={StyleSheet.absoluteFill}
         facing="back"
         animateShutter={false}
+        barcodeScannerSettings={{ barcodeTypes: BARCODES }}
+        onBarcodeScanned={onBarcode}
+        onLayout={({ nativeEvent }) => (view.current = nativeEvent.layout)}
         onCameraReady={() => setReady(true)}
-        onMountError={({ message: reason }) => {
-          setFailed(true);
-          setMessage(`The camera could not start. ${reason}`);
-        }}
+        onMountError={({ message: reason }) => setProblem(`The camera could not start. ${reason}`)}
       />
       <View style={[styles.topBar, { paddingTop: insets.top + 8 }]}>
         <IconButton icon="close" label="Close scanner" color={colors.white} onPress={close} style={styles.round} />
-        <View style={styles.pill}>
+        <View style={[styles.pill, overBudget && { backgroundColor: colors.red }]}>
           <Text style={{ color: colors.white, fontWeight: '700' }}>
             Basket: {app.itemCount} · {formatZar(app.total)}
+            {app.budget ? ` of ${formatZar(app.budget)}` : ''}
           </Text>
         </View>
+        <CalculatorButton color={colors.white} style={styles.round} />
       </View>
       <View style={styles.frameArea} pointerEvents="none">
-        {!drafts.length && <View style={styles.frame} />}
+        <View ref={frame} collapsable={false} style={styles.frame} />
       </View>
 
       <View style={[styles.panel, { paddingBottom: insets.bottom + 14 }]}>
-        {drafts.length > 0 ? (
-          <>
-            <Text style={styles.panelTitle}>Check the label before adding</Text>
-            {!!message && <Text style={{ fontSize: 13, color: colors.muted }}>{message}</Text>}
-            <ScrollView style={{ maxHeight: 290 }} keyboardShouldPersistTaps="handled">
-              {drafts.map((draft) => (
-                <DraftRow
-                  key={draft.id}
-                  draft={draft}
-                  onChange={(next) => change(draft.id, next)}
-                  onSkip={(original) => dismiss(draft, original)}
-                  onAdd={(original, price, cardPrice) => {
-                    app.addProduct(draft.name.trim(), price, cardPrice);
-                    dismiss(draft, original);
-                    setMessage(`Added ${draft.name.trim()}`);
-                  }}
-                />
-              ))}
-            </ScrollView>
-          </>
-        ) : (
-          <>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 40 }}>
-              {reading && <ActivityIndicator color={colors.green} />}
-              <Text
-                accessibilityLiveRegion="polite"
-                style={{ flex: 1, fontSize: 14, color: failed ? colors.red : colors.ink }}
-              >
-                {reading
-                  ? 'Reading the label... The first read can take up to a minute.'
-                  : message || 'Point the camera at a price label. It reads on its own.'}
-              </Text>
-            </View>
+        {known && !draft && (
+          <View style={styles.notice}>
+            <Text style={{ flex: 1, fontSize: 13, color: colors.ink }}>
+              <Text style={{ fontWeight: '800' }}>{known.name}</Text>
+              {'\n'}Was {formatZar(known.price)} on {formatDate(known.seen).slice(0, 10)}
+            </Text>
             <Button
-              icon="document-scanner"
-              label={failed ? 'Try again' : 'Read price label'}
-              disabled={!ready || reading}
-              onPress={() => scan(true)}
+              label="Use this"
+              onPress={() => {
+                addDraft({
+                  name: known.name,
+                  price: known.price.toFixed(2),
+                  cardPrice: known.cardPrice?.toFixed(2) ?? '',
+                  barcode: known.code,
+                  note: 'This is the last price you added. Check that the label still says the same.',
+                });
+                setKnown(null);
+              }}
+              style={{ minHeight: 44 }}
             />
-          </>
+          </View>
         )}
+        {failed && (
+          <View style={styles.notice}>
+            <Text accessibilityLiveRegion="polite" style={{ flex: 1, fontSize: 13, color: colors.red }}>
+              {failed.error}
+            </Text>
+            <Button
+              variant="text"
+              label="Try again"
+              onPress={() =>
+                setReads((all) =>
+                  all.map((item) => (item.id === failed.id ? { ...item, status: 'waiting' } : item)),
+                )
+              }
+              style={styles.small}
+            />
+            <IconButton icon="close" label="Dismiss" color={colors.muted} onPress={() => dropRead(failed.id)} />
+          </View>
+        )}
+        {draft && (
+          <DraftRow
+            key={draft.id}
+            draft={draft}
+            more={drafts.length - 1}
+            last={draft.barcode ? app.knownProduct(draft.barcode) : null}
+            onChange={(next) => change(draft.id, next)}
+            onSkip={() => dismiss(draft.id)}
+            onAdd={(price, cardPrice) => add(draft, price, cardPrice)}
+          />
+        )}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 24 }}>
+          {pending > 0 && <ActivityIndicator size="small" color={colors.green} />}
+          <Text
+            accessibilityLiveRegion="polite"
+            style={{ flex: 1, fontSize: 14, color: problem ? colors.red : colors.ink }}
+          >
+            {problem ||
+              (pending
+                ? `Reading ${pending} ${pending === 1 ? 'label' : 'labels'}. You can snap the next one.`
+                : message || 'Fit one price label in the frame and snap it.')}
+          </Text>
+        </View>
+        {/* The keyboard squeezes the frame, so a photo taken now would cut the label off. */}
+        {typing && <Button variant="outlined" label="Done typing" onPress={Keyboard.dismiss} />}
+        <View style={{ flexDirection: 'row', gap: 10, display: typing ? 'none' : 'flex' }}>
+          <Button
+            variant="outlined"
+            icon="edit"
+            label="Type"
+            onPress={() => addDraft({ name: '', price: '', cardPrice: '', barcode: currentBarcode() })}
+            disabled={draft?.name === '' && draft.price === ''}
+          />
+          <Button
+            icon="photo-camera"
+            label="Snap label"
+            busy={snapping}
+            disabled={!ready || reads.length >= MAX_PENDING}
+            onPress={snap}
+            style={{ flex: 1 }}
+          />
+        </View>
       </View>
     </KeyboardAvoidingView>
   );
 }
 
+/** Where a view is on the screen, or null if that isn't known. */
+const measure = (target: ComponentRef<typeof View> | null) =>
+  new Promise<Rect | null>((resolve) => {
+    if (!target) resolve(null);
+    else target.measureInWindow((x, y, width, height) => resolve({ x, y, width, height }));
+  });
+
 function DraftRow(props: {
   draft: Draft;
+  /** How many others are waiting behind this one. */
+  more: number;
+  /** The same product the last time it was added. */
+  last: KnownProduct | null;
   onChange: (next: Partial<Draft>) => void;
-  onSkip: (original: string) => void;
-  onAdd: (original: string, price: number, cardPrice: number | null) => void;
+  onSkip: () => void;
+  onAdd: (price: number, cardPrice: number | null) => void;
 }) {
-  const { draft } = props;
-  // The name as read, so edits don't make the same label look new.
-  const [original] = useState(draft.name);
+  const { draft, more, last } = props;
+  const app = useApp();
   const price = parsePrice(draft.price);
   const cardPrice = parsePrice(draft.cardPrice);
   const cardPriceOk = !draft.cardPrice.trim() || (cardPrice !== null && price !== null && cardPrice < price);
+  const pays = app.hasCard ? (cardPrice ?? price) : price;
+  const budget = app.budget && pays ? budgetState(app.total + pays, app.budget) : null;
+  const change = last && price !== null ? price - last.price : 0;
   return (
     <View style={styles.draft}>
+      <View style={{ flexDirection: 'row', alignItems: 'baseline' }}>
+        <Text style={[styles.panelTitle, { flex: 1 }]}>Check before adding</Text>
+        {more > 0 && <Text style={{ fontSize: 13, color: colors.muted }}>{more} more to check</Text>}
+      </View>
+      {!!draft.note && <Text style={{ fontSize: 13, color: colors.muted }}>{draft.note}</Text>}
       <TextInput
         accessibilityLabel="Product name"
+        placeholder="Product name"
+        placeholderTextColor={colors.muted}
         value={draft.name}
         onChangeText={(name) => props.onChange({ name })}
         style={styles.input}
       />
-      <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+      <View style={{ flexDirection: 'row', gap: 8 }}>
         <PriceField
           label="Price without card"
           value={draft.price}
-          invalid={price === null}
+          invalid={!!draft.price && price === null}
           onChange={(text) => props.onChange({ price: text })}
         />
         <PriceField
@@ -249,18 +414,33 @@ function DraftRow(props: {
           onChange={(text) => props.onChange({ cardPrice: text })}
         />
       </View>
-      <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+      {Math.abs(change) >= 0.005 && (
+        <Text style={{ fontSize: 13, color: colors.ink }}>
+          {formatZar(Math.abs(change))} {change > 0 ? 'more' : 'less'} than last time
+        </Text>
+      )}
+      {budget && budget.level !== 'ok' && (
+        <Text
+          accessibilityLiveRegion="polite"
+          style={{ fontSize: 13, fontWeight: '700', color: budget.level === 'over' ? colors.red : colors.ink }}
+        >
+          {budget.level === 'over'
+            ? `This puts you ${formatZar(-budget.left)} over your budget`
+            : `This leaves ${formatZar(budget.left)} of your budget`}
+        </Text>
+      )}
+      <View style={{ flexDirection: 'row', gap: 8 }}>
         <Button
           variant="outlined"
           label="Skip"
           color={colors.muted}
-          onPress={() => props.onSkip(original)}
+          onPress={props.onSkip}
           style={{ flex: 1, minHeight: 44 }}
         />
         <Button
           label="Add to basket"
           disabled={price === null || !cardPriceOk || !draft.name.trim()}
-          onPress={() => price !== null && props.onAdd(original, price, cardPrice)}
+          onPress={() => price !== null && props.onAdd(price, cardPrice)}
           style={{ flex: 2, minHeight: 44 }}
         />
       </View>
@@ -307,6 +487,7 @@ const styles = StyleSheet.create({
   },
   round: { borderRadius: 22, backgroundColor: 'rgba(0,0,0,0.55)' },
   pill: {
+    flexShrink: 1,
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderRadius: 20,
@@ -329,7 +510,16 @@ const styles = StyleSheet.create({
     backgroundColor: colors.white,
   },
   panelTitle: { fontSize: 16, fontWeight: '800', color: colors.ink },
-  draft: { paddingVertical: 10, borderTopWidth: 1, borderTopColor: colors.border },
+  draft: { gap: 8, paddingBottom: 10, borderBottomWidth: 1, borderBottomColor: colors.border },
+  notice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 10,
+    borderRadius: 14,
+    backgroundColor: colors.field,
+  },
+  small: { minHeight: 44, paddingHorizontal: 8 },
   input: {
     minHeight: 46,
     paddingHorizontal: 12,

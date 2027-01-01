@@ -1,46 +1,34 @@
-export type StoreId = 'shoprite' | 'spar';
-
 export type Store = {
-  id: StoreId;
+  id: string;
   name: string;
-  description: string;
-  websiteUrl: string;
-  websiteLabel: string;
-  /** Official search page; null when the store has no searchable catalogue. */
-  searchUrl: string | null;
-  specialsUrl: string;
-  /** The savings card this store accepts. */
-  cardProgram: ProgramId;
+  /** The savings card this store accepts. Null for a shop the shopper added. */
+  cardProgram: ProgramId | null;
+  /** For a shop the shopper added: they have its savings card. */
+  hasCard?: boolean;
 };
 
+/** Plain names only: the app is independent and doesn't use the shops' logos. */
 export const stores: Store[] = [
-  {
-    id: 'shoprite',
-    name: 'Shoprite',
-    description: 'Low prices you can trust',
-    websiteUrl: 'https://www.shoprite.co.za',
-    websiteLabel: 'shoprite.co.za',
-    searchUrl: 'https://www.shoprite.co.za/search?Search=',
-    specialsUrl: 'https://www.shoprite.co.za/specials',
-    cardProgram: 'shopriteXtraSavings',
-  },
-  {
-    id: 'spar',
-    name: 'SPAR',
-    description: 'We live here too',
-    websiteUrl: 'https://www.spar.co.za',
-    websiteLabel: 'spar.co.za',
-    searchUrl: null,
-    specialsUrl: 'https://www.spar.co.za/region-and-national-specials',
-    cardProgram: 'sparRewards',
-  },
+  { id: 'shoprite', name: 'Shoprite', cardProgram: 'shopriteXtraSavings' },
+  { id: 'spar', name: 'SPAR', cardProgram: 'sparRewards' },
 ];
 
-export const storeById = (id: StoreId) => stores.find((s) => s.id === id)!;
+export const INDEPENDENT_NOTICE =
+  'Smart Basket is an independent app. It is not connected to, or approved by, any shop. ' +
+  'Shop and card names belong to their owners.';
 
-/** Where to look up a product on the store's official website. */
-export const productUrl = (store: Store, query: string) =>
-  store.searchUrl ? store.searchUrl + encodeURIComponent(query.trim()) : store.specialsUrl;
+/** Adds a shopper's own shop, unless that name is already there. */
+export function addShop(shops: Store[], name: string, hasCard: boolean, id: string): Store[] {
+  const clean = name.trim().replace(/\s+/g, ' ');
+  const taken = [...stores, ...shops].some((s) => s.name.toLowerCase() === clean.toLowerCase());
+  return !clean || taken ? shops : [...shops, { id, name: clean, cardProgram: null, hasCard }];
+}
+
+export const storeCardName = (store: Store) =>
+  store.cardProgram ? programs[store.cardProgram].label : `${store.name} card`;
+/** True when the shopper can pay this store's card prices. */
+export const acceptsCard = (store: Store, cards: SavingsCard[]) =>
+  store.cardProgram ? cards.some((card) => card.program === store.cardProgram) : !!store.hasCard;
 
 export type Category = { name: string; emoji: string; tint: string };
 
@@ -55,41 +43,39 @@ export const categories: Category[] = [
   { name: 'Personal care', emoji: '🧴', tint: '#FCE4EC' },
 ];
 
-/** A common grocery item. Prices come from the store's website, never from here. */
+/** A common grocery item, suggested for the shopping list. */
 export type CatalogProduct = {
   name: string;
   size: string;
   category: string;
   emoji: string;
-  popular: boolean;
 };
 
-const item = (name: string, size: string, category: string, emoji: string, popular = false) => ({
+const item = (name: string, size: string, category: string, emoji: string) => ({
   name,
   size,
   category,
   emoji,
-  popular,
 });
 
 export const catalog: CatalogProduct[] = [
-  item('Full cream milk', '2 L', 'Dairy', '🥛', true),
-  item('Large eggs', '18 pack', 'Dairy', '🥚', true),
+  item('Full cream milk', '2 L', 'Dairy', '🥛'),
+  item('Large eggs', '18 pack', 'Dairy', '🥚'),
   item('Cheddar cheese', '900 g', 'Dairy', '🧀'),
   item('Plain yoghurt', '1 kg', 'Dairy', '🥣'),
   item('Butter', '500 g', 'Dairy', '🧈'),
-  item('White bread', '700 g', 'Bakery', '🍞', true),
+  item('White bread', '700 g', 'Bakery', '🍞'),
   item('Brown bread', '700 g', 'Bakery', '🍞'),
   item('Bread rolls', '6 pack', 'Bakery', '🥯'),
-  item('Bananas', 'per kg', 'Fruit & Veg', '🍌', true),
+  item('Bananas', 'per kg', 'Fruit & Veg', '🍌'),
   item('Apples', '1.5 kg', 'Fruit & Veg', '🍎'),
   item('Potatoes', '2 kg', 'Fruit & Veg', '🥔'),
   item('Tomatoes', '1 kg', 'Fruit & Veg', '🍅'),
   item('Onions', '2 kg', 'Fruit & Veg', '🧅'),
-  item('Chicken portions', '2 kg', 'Meat', '🍗', true),
+  item('Chicken portions', '2 kg', 'Meat', '🍗'),
   item('Beef mince', '500 g', 'Meat', '🥩'),
   item('Boerewors', '1 kg', 'Meat', '🌭'),
-  item('Maize meal', '5 kg', 'Pantry', '🌽', true),
+  item('Maize meal', '5 kg', 'Pantry', '🌽'),
   item('Rice', '2 kg', 'Pantry', '🍚'),
   item('White sugar', '2.5 kg', 'Pantry', '🍬'),
   item('Sunflower oil', '2 L', 'Pantry', '🫗'),
@@ -108,8 +94,8 @@ export const catalog: CatalogProduct[] = [
 export type ProgramId = 'shopriteXtraSavings' | 'sparRewards' | 'other';
 
 export const programs: Record<ProgramId, { label: string; color: string; dark: string }> = {
-  shopriteXtraSavings: { label: 'Shoprite Xtra Savings', color: '#D20A0A', dark: '#880707' },
-  sparRewards: { label: 'SPAR Rewards', color: '#00843D', dark: '#005628' },
+  shopriteXtraSavings: { label: 'Shoprite Xtra Savings', color: '#00796B', dark: '#004D40' },
+  sparRewards: { label: 'SPAR Rewards', color: '#1565C0', dark: '#0D3C78' },
   other: { label: 'Other card', color: '#37474F', dark: '#242E33' },
 };
 

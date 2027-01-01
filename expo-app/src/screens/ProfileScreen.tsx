@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button, Icon, type IconName } from '../components/ui.tsx';
-import { stores } from '../lib/data.ts';
+import { INDEPENDENT_NOTICE } from '../lib/data.ts';
 import { supabase } from '../services/supabase.ts';
 import { useApp } from '../state.tsx';
 import { colors } from '../theme.ts';
@@ -80,24 +80,21 @@ export function ProfileScreen() {
           onPress={() => app.setPage({ type: 'insights' })}
         />
         <Row
+          icon="privacy-tip"
+          title="Your data"
+          subtitle="What is kept, and how to delete it"
+          onPress={() => app.setPage({ type: 'privacy' })}
+        />
+        <Row
           icon="storefront"
           title="Current store"
           subtitle={app.store?.name ?? 'None selected'}
           onPress={() => app.setTab('basket')}
         />
       </Group>
-      <Group title="Official websites">
-        {stores.map((store) => (
-          <Row
-            key={store.id}
-            icon="language"
-            title={store.websiteLabel}
-            subtitle={`${store.name} official website`}
-            action="open-in-new"
-            onPress={() => app.setPage({ type: 'web', url: store.websiteUrl, title: store.name })}
-          />
-        ))}
-      </Group>
+      <Text style={{ marginTop: 20, fontSize: 13, lineHeight: 19, color: colors.muted }}>
+        {INDEPENDENT_NOTICE}
+      </Text>
       <Button
         variant="outlined"
         icon="logout"

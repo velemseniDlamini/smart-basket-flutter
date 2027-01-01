@@ -2,29 +2,25 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ProductCard, SparCard, SparUnavailable } from '../components/products.tsx';
+import { CalculatorButton } from '../components/Calculator.tsx';
+import { AddShopSheet } from '../components/shops.tsx';
 import { AddCardSheet, CardFace } from '../components/savings.tsx';
-import { StoreLogo } from '../components/StoreLogo.tsx';
 import { Button, Icon, SectionTitle } from '../components/ui.tsx';
-import { catalog, categories, stores } from '../lib/data.ts';
-import { useSparSpecials } from '../services/liveCatalog.tsx';
+import { categories, storeCardName } from '../lib/data.ts';
 import { useApp } from '../state.tsx';
 import { colors } from '../theme.ts';
-
-const popular = catalog.filter((product) => product.popular);
 
 export function HomeScreen() {
   const app = useApp();
   const insets = useSafeAreaInsets();
   const [adding, setAdding] = useState(false);
-  const store = app.store ?? stores[0];
-  const isSpar = store.id === 'spar';
-  const spar = useSparSpecials(isSpar);
+  const [addingShop, setAddingShop] = useState(false);
+  const left = app.list.filter((item) => !item.done).length;
   const firstName = app.name.split(' ')[0];
 
-  const showProducts = (category: string | null) => {
+  const showList = (category: string | null) => {
     app.setCategory(category);
-    app.setTab('products');
+    app.setTab('list');
   };
 
   return (
@@ -49,6 +45,7 @@ export function HomeScreen() {
             </Text>
           </View>
         </Pressable>
+        <CalculatorButton />
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Profile"
@@ -64,9 +61,9 @@ export function HomeScreen() {
         <Text style={{ fontWeight: '800' }}>what are we buying today?</Text>
       </Text>
 
-      <Pressable accessibilityRole="button" onPress={() => showProducts(null)} style={styles.search}>
-        <Icon name="search" color={colors.muted} />
-        <Text style={{ fontSize: 15, color: colors.muted }}>Search milk, bread, rice...</Text>
+      <Pressable accessibilityRole="button" onPress={() => showList(null)} style={styles.search}>
+        <Icon name="checklist" color={colors.muted} />
+        <Text style={{ fontSize: 15, color: colors.muted }}>{left ? `${left} left on your shopping list` : 'Start your shopping list'}</Text>
       </Pressable>
 
       <LinearGradient
@@ -129,7 +126,7 @@ export function HomeScreen() {
 
       <SectionTitle title="Choose a store" />
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
-        {stores.map((option) => (
+        {app.stores.map((option) => (
           <Pressable
             key={option.id}
             accessibilityRole="button"
@@ -141,25 +138,29 @@ export function HomeScreen() {
             }}
             style={styles.store}
           >
-            <StoreLogo id={option.id} />
+            <Icon name="storefront" size={40} color={colors.green} />
             <View style={{ flex: 1 }}>
               <Text style={{ fontSize: 16, fontWeight: '800', color: colors.ink }}>{option.name}</Text>
               <Text style={{ marginVertical: 5, fontSize: 12, color: colors.muted }}>
-                {option.description}
+                {option.cardProgram ? storeCardName(option) : 'Your shop'}
               </Text>
               <Text style={{ fontSize: 12, fontWeight: '800', color: colors.green }}>Shop now</Text>
             </View>
           </Pressable>
         ))}
+        <Pressable accessibilityRole="button" onPress={() => setAddingShop(true)} style={styles.addCard}>
+          <Icon name="add-business" color={colors.green} size={28} />
+          <Text style={{ marginTop: 8, fontWeight: '700', color: colors.ink }}>Add a shop</Text>
+        </Pressable>
       </ScrollView>
 
-      <SectionTitle title="Categories" />
+      <SectionTitle title="Add to your list" />
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
         {categories.map((category) => (
           <Pressable
             key={category.name}
             accessibilityRole="button"
-            onPress={() => showProducts(category.name)}
+            onPress={() => showList(category.name)}
             style={{ width: 74, alignItems: 'center' }}
           >
             <View style={[styles.category, { backgroundColor: category.tint }]}>
@@ -172,28 +173,7 @@ export function HomeScreen() {
         ))}
       </ScrollView>
 
-      <SectionTitle
-        title={isSpar ? 'Specials at SPAR' : `Popular at ${store.name}`}
-        action="See all"
-        onAction={() => showProducts(null)}
-      />
-      {isSpar && !spar.specials ? (
-        <SparUnavailable loading={spar.loading} retry={spar.retry} />
-      ) : (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
-          {isSpar
-            ? spar.specials?.slice(0, 20).map((special, index) => (
-                <View key={index} style={{ width: 160 }}>
-                  <SparCard special={special} />
-                </View>
-              ))
-            : popular.map((product) => (
-                <View key={product.name} style={{ width: 160 }}>
-                  <ProductCard product={product} store={store} />
-                </View>
-              ))}
-        </ScrollView>
-      )}
+      <AddShopSheet visible={addingShop} onClose={() => setAddingShop(false)} />
       <AddCardSheet visible={adding} onClose={() => setAdding(false)} />
     </ScrollView>
   );

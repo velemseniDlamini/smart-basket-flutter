@@ -2,6 +2,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Calculator } from './src/components/Calculator.tsx';
 import { Icon, type IconName } from './src/components/ui.tsx';
 import { AuthScreen } from './src/screens/AuthScreen.tsx';
 import { BasketScreen } from './src/screens/BasketScreen.tsx';
@@ -125,6 +126,7 @@ function Shell() {
           <PageView page={page} />
         </View>
       )}
+      <Calculator />
     </View>
   );
 }

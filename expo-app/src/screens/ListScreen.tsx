@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { CalculatorButton } from '../components/Calculator.tsx';
 import { Icon, IconButton } from '../components/ui.tsx';
 import { catalog, categories } from '../lib/data.ts';
 import { useApp } from '../state.tsx';
@@ -39,6 +40,7 @@ export function ListScreen() {
             <Text style={{ fontWeight: '700', color: colors.green }}>Clear ticked</Text>
           </Pressable>
         )}
+        <CalculatorButton />
       </View>
 
       <View style={styles.entry}>

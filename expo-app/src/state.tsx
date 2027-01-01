@@ -78,6 +78,7 @@ function useAppValue() {
   const [loadedFor, setLoadedFor] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>('home');
   const [category, setCategory] = useState<string | null>(null);
+  const [calculating, setCalculating] = useState(false);
   const [page, setPage] = useState<Page | null>(null);
 
   useEffect(() => {
@@ -224,6 +225,8 @@ function useAppValue() {
         ...s,
         shops: s.shops.map((shop) => (shop.id === id ? { ...shop, hasCard: withCard } : shop)),
       })),
+    calculating,
+    setCalculating,
     budget: saved.budget,
     setBudget: (budget: number | null) => setSaved((s) => ({ ...s, budget })),
     till: saved.till,

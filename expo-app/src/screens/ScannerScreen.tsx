@@ -16,6 +16,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { CalculatorButton } from '../components/Calculator.tsx';
 import { Button, IconButton } from '../components/ui.tsx';
 import { formatZar, parsePrice } from '../lib/basket.ts';
 import { budgetState } from '../lib/budget.ts';
@@ -264,6 +265,7 @@ export function ScannerScreen() {
             {app.budget ? ` of ${formatZar(app.budget)}` : ''}
           </Text>
         </View>
+        <CalculatorButton color={colors.white} style={styles.round} />
       </View>
       <View style={styles.frameArea} pointerEvents="none">
         <View ref={frame} collapsable={false} style={styles.frame} />
@@ -485,6 +487,7 @@ const styles = StyleSheet.create({
   },
   round: { borderRadius: 22, backgroundColor: 'rgba(0,0,0,0.55)' },
   pill: {
+    flexShrink: 1,
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderRadius: 20,

@@ -4,6 +4,7 @@ import { code128Bars } from './barcode.ts';
 import { addToBasket, basketTotal, parsePrice, setQuantity } from './basket.ts';
 import { labelPrice } from './cardDeal.ts';
 import { budgetState, tillDifference } from './budget.ts';
+import { answerText, EMPTY_CALC, insertNumber, press, type CalcKey } from './calculator.ts';
 import { cropToFrame } from './crop.ts';
 import { acceptsCard, addShop, catalog, categories, formatCardNumber, stores } from './data.ts';
 import { analyse } from './insights.ts';
@@ -224,4 +225,23 @@ test('a shopper can add a shop once, with or without its card', () => {
   assert.equal(acceptsCard(shops[0], [card]), false);
   assert.equal(acceptsCard({ ...shops[0], hasCard: true }, []), true);
   assert.equal(acceptsCard(stores[1], [{ ...card, program: 'sparRewards' }]), true);
+});
+
+test('the calculator works out sums the way a phone does', () => {
+  const run = (keys: string, from = EMPTY_CALC) =>
+    keys.split(' ').reduce((calc, key) => press(calc, key as CalcKey), from);
+  const answer = (keys: string) => answerText(run(keys));
+  assert.equal(answer('2 + 3 × 4'), '14');
+  assert.equal(answer('2 0 − 6 ÷ 3 + 1'), '19');
+  assert.equal(answer('. 1 + . 2'), '0.3');
+  assert.equal(answer('1 0 0 − 2 0 %'), '80');
+  assert.equal(answer('1 0 0 × 2 0 %'), '20');
+  assert.equal(answer('5 − 9 ='), '−4');
+  assert.equal(answer('5 − 9 = + 1 0'), '6');
+  assert.equal(answer('5 ÷ 0'), "Can't divide by 0");
+  assert.equal(answer('5 + ×  3'.replace('  ', ' ')), '15');
+  assert.equal(answer('5 + 3 = 7'), '7');
+  assert.equal(answer('1 2 ⌫ ⌫ ⌫'), '0');
+  assert.equal(answer('1 . . 5'), '1.5');
+  assert.equal(answerText(insertNumber(run('5 0 0 −'), 124.97)), '375.03');
 });

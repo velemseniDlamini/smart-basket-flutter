@@ -2,6 +2,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { CalculatorButton } from '../components/Calculator.tsx';
 import { AddShopSheet } from '../components/shops.tsx';
 import { AddCardSheet, CardFace } from '../components/savings.tsx';
 import { Button, Icon, SectionTitle } from '../components/ui.tsx';
@@ -44,6 +45,7 @@ export function HomeScreen() {
             </Text>
           </View>
         </Pressable>
+        <CalculatorButton />
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Profile"

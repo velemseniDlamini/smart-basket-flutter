@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { BudgetBar } from '../components/budget.tsx';
+import { CalculatorButton } from '../components/Calculator.tsx';
 import { AddShopSheet } from '../components/shops.tsx';
 import { Button, Header, Icon, IconButton } from '../components/ui.tsx';
 import { formatZar, lineTotal, unitPrice } from '../lib/basket.ts';
@@ -124,9 +125,12 @@ function Shopping() {
         onBack={leave}
         backLabel="Change store"
         right={
-          app.basket.length > 0 && (
-            <IconButton icon="delete-sweep" label="Clear basket" color={colors.white} onPress={confirmClear} />
-          )
+          <>
+            <CalculatorButton color={colors.white} />
+            {app.basket.length > 0 && (
+              <IconButton icon="delete-sweep" label="Clear basket" color={colors.white} onPress={confirmClear} />
+            )}
+          </>
         }
       />
       <FlatList

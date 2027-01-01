@@ -32,6 +32,8 @@ iPhone Camera app. If the phone can't connect, run `npx expo start --tunnel`.
   total uses the card price only when that store's card is saved in the app.
 - "Your spending" shows trends, usual buys, price changes and past slips from
   the saved receipts.
+- A calculator opens over the Home, List, Basket and scanner screens, and can
+  use the basket total.
 - A budget for a trip shows what is left and warns near the limit.
 - After paying, you can type the till total to see if you were charged more.
 - You can add any shop, such as a local butchery.

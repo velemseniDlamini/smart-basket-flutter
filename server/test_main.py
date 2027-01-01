@@ -189,6 +189,8 @@ class AnalyzeImageTests(unittest.TestCase):
         self.assertIn("Shoprite shelf-label recognition", prompt)
         self.assertIn("unrelated promotional sign", prompt)
         self.assertIn("SPAR labels", prompt)
+        config = json.loads(request.data)["generationConfig"]
+        self.assertEqual(config["thinkingConfig"], {"thinkingLevel": "low"})
 
     @patch("main.urlopen")
     def test_falls_back_to_recognized_text_for_old_model_response(self, urlopen):

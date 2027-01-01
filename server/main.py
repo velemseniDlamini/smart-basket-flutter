@@ -145,7 +145,12 @@ def analyze_image(image_bytes, mime_type, api_key):
                     ]
                 }
             ],
-            "generationConfig": {"responseMimeType": "application/json"},
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                # Flash models default to "medium", which made reads take up to
+                # 45 seconds. "low" is the least thinking they all accept.
+                "thinkingConfig": {"thinkingLevel": "low"},
+            },
         }
     ).encode("utf-8")
     request = Request(
